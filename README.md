@@ -31,7 +31,11 @@ flowchart LR
 | [deploy-cloud-run.ps1](deploy-cloud-run.ps1) | 构建并部署后端 |
 | [backend/scope-allowlist.json](backend/scope-allowlist.json) | 分别配置应用和用户身份的权限白名单 |
 
-后端按飞书身份、具体接口和实际授权范围校验每次调用。仓库内的默认清单包含 306 项应用权限和 300 项用户权限，目前有 151 个操作映射到官方接口。部署新应用时，先按实际需求缩小清单，再让飞书后台使用同一份权限配置。
+后端按飞书身份、具体接口和实际授权范围校验每次调用。仓库内的默认清单包含 306 项应用权限和 300 项用户权限。部署新应用时，先按实际需求缩小清单，再让飞书后台使用同一份权限配置。
+
+## 发送图片
+
+在 ChatGPT 里选中飞书 MCP，附上 JPG、PNG、WebP 或 GIF 图片。单张上限为 10 MB。`feishu_upload_image` 接收真实附件并返回 `image_key`。用户确认后，`feishu_write` 使用 `im.messages.create`、`tenant` 身份和 `body.image_key` 发送。机器人只向完成当前应用 OAuth 的飞书账号发送图片。
 
 ## 本地验证
 

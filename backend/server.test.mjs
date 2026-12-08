@@ -6,6 +6,7 @@ import { createServer } from 'node:net';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { checkOperation, compileInvocation, loadOperations, loadScopePolicy, planUserBatches } from './policy.mjs';
+import { imageKeyFromArgs, imageLimit, imageMessages, readChatGPTImage, readImage } from './image-messages.mjs';
 
 const policy = loadScopePolicy(new URL('scope-allowlist.json', import.meta.url));
 const operations = loadOperations(fileURLToPath(new URL('catalog/', import.meta.url)), policy);
@@ -22,6 +23,8 @@ test('original permissions and identity boundaries', () => {
   assert.throws(() => checkOperation(operations, 'raw.api', 'tenant', false, new Set(policy.scopes.tenant)));
   const operation = operations.get('im.chats.get');
   assert.ok(operation);
+  assert.ok(operations.get('im.messages.create'));
+  assert.throws(() => checkOperation(operations, 'im.messages.create', 'user', true, new Set(policy.scopes.user)));
   const authorized = checkOperation(operations, operation.name, 'user', false, new Set(policy.scopes.user));
   assert.throws(() => checkOperation(operations, operation.name, 'user', false, new Set()));
   assert.throws(() => checkOperation(operations, operation.name, 'user', true, new Set(policy.scopes.user)));
@@ -59,8 +62,60 @@ test('HTTP authentication and early permission rejection', async (t) => {
   assert.equal((await send('tools/list', {}, 'incorrect')).status, 401);
   assert.equal((await send('tools/list', {}, relay, '/admin/audit')).status, 401);
   assert.equal((await (await send('initialize', { protocolVersion: '2025-06-18' })).json()).result.protocolVersion, '2025-06-18');
-  assert.equal((await (await send('tools/list')).json()).result.tools.length, 4);
+  const { tools } = (await (await send('tools/list')).json()).result;
+  assert.deepEqual(tools.find((tool) => tool.name === 'feishu_upload_image')?._meta['openai/fileParams'], ['file']);
+  assert.equal((await send('tools/list', {}, 'incorrect', '/image-upload')).status, 401);
+  const invalidImage = await fetch(origin + '/image-upload', {
+    method: 'POST', headers: { Authorization: `Bearer ${relay}`, 'Content-Type': 'image/png' }, body: 'not-a-png',
+  });
+  assert.equal(invalidImage.status, 415);
+  const sendElsewhere = await (await send('tools/call', { name: 'feishu_write', arguments: {
+    identity: 'tenant', operation: 'im.messages.create', body: { image_key: 'img_v3_fixture', receive_id: 'ou_elsewhere' },
+  } })).json();
+  assert.equal(sendElsewhere.result.isError, true);
   const blocked = await (await send('tools/call', { name: 'feishu_read', arguments: { identity: 'tenant', operation: 'unlisted' } })).json();
   assert.equal(blocked.result.isError, true);
   assert.equal(blocked.result.content[0].text, 'Operation unavailable');
+});
+
+test('real attachment bytes reach Feishu multipart and image messages use only the linked recipient', async () => {
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMB/6XMNWQAAAAASUVORK5CYII=', 'base64');
+  const downloaded = await readChatGPTImage({ download_url: 'https://files.oaiusercontent.com/example', file_id: 'file-fixture' },
+    async (url, options) => {
+      assert.equal(url.hostname, 'files.oaiusercontent.com');
+      assert.equal(options.redirect, 'error');
+      return new Response(png);
+    });
+  await assert.rejects(readChatGPTImage({ download_url: 'https://files.oaiusercontent.com.example.com/foo', file_id: 'file-fixture' },
+    () => assert.fail('untrusted URL was fetched')), /Attach an image file/);
+  await assert.rejects(readImage([png], imageLimit + 1), /10 MB/);
+  await assert.rejects(readImage([Buffer.from('<svg>fake image</svg>')]), /Choose a PNG/);
+  assert.throws(() => imageKeyFromArgs({ body: { image_key: 'img_v3_fixture' }, query: { receive_id_type: 'chat_id' } }));
+
+  const messageRequests = [];
+  const images = imageMessages({
+    get: async (identity) => {
+      assert.equal(identity, 'tenant');
+      return { token: 'fixture', scopes: new Set(['im:resource', 'im:message:send_as_bot']) };
+    },
+    ownerOpenId: async () => 'ou_fixture_owner',
+  }, async (url, { headers, body }) => {
+    assert.equal(headers.Authorization, 'Bearer fixture');
+    if (url === 'https://open.feishu.cn/open-apis/im/v1/images') {
+      assert.equal(body.get('image_type'), 'message');
+      assert.deepEqual(Buffer.from(await body.get('image').arrayBuffer()), png);
+      return Response.json({ code: 0, data: { image_key: 'img_v3_fixture' } });
+    }
+    assert.equal(url, 'https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=open_id');
+    messageRequests.push(JSON.parse(body));
+    return Response.json({ code: 0, data: { message_id: 'om_fixture' } });
+  });
+  const uploaded = await images.upload(downloaded);
+  const key = imageKeyFromArgs({ body: uploaded });
+  assert.deepEqual(await images.send(key), { sent: true, message_id: 'om_fixture' });
+  await images.send(key);
+  assert.equal(messageRequests[0].receive_id, 'ou_fixture_owner');
+  assert.equal(messageRequests[0].msg_type, 'image');
+  assert.deepEqual(JSON.parse(messageRequests[0].content), uploaded);
+  assert.equal(messageRequests[0].uuid, messageRequests[1].uuid);
 });

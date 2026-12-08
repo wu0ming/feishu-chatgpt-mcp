@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { sendOperation, sendScope } from './image-messages.mjs';
 
 const scopeFormat = /^[a-z][a-z0-9_.:-]+$/;
 const operationFormat = /^[a-z][a-z0-9_.-]+$/;
@@ -55,6 +56,14 @@ export function loadOperations(catalogRoot, policy) {
           description: meta.description, parameters: meta.parameters ?? {}, body: meta.requestBody ?? {} });
       }
     }
+  }
+  if (policy.scopes.tenant.includes(sendScope)) {
+    result.set(sendOperation, {
+      name: sendOperation, route: '/open-apis/im/v1/messages', method: 'POST', mutates: true,
+      scopeOptions: { tenant: [[sendScope]] }, risk: 'high-risk-write',
+      description: 'Send an uploaded image as the bot to the authorized Feishu account. The recipient is fixed.',
+      parameters: {}, body: { image_key: { type: 'string', required: true } },
+    });
   }
   return result;
 }

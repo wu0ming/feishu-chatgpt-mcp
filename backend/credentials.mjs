@@ -142,6 +142,9 @@ export function credentialStore({ appId, appSecret, encryptionKey, policy, batch
   }
 
   return {
+    async ownerOpenId() {
+      return (await userState()).subject;
+    },
     async audit() {
       const live = await tenantInfo();
       return {

@@ -10,7 +10,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts
-COPY server.mjs protocol.mjs credentials.mjs policy.mjs scope-allowlist.json ./
+COPY server.mjs protocol.mjs credentials.mjs policy.mjs image-messages.mjs scope-allowlist.json ./
 COPY catalog/ catalog/
 USER node
 CMD ["node", "server.mjs"]
