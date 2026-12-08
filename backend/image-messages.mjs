@@ -90,12 +90,24 @@ export async function readUpload(body, length, kind, name, mime, stage) {
 }
 
 export async function readChatGPTAttachment(file, kind, request = fetch) {
+  const failInput = (input_reason, message) => new ImageMessageError(400, message, 'attachment_input', { input_reason });
+  if (file == null) throw failInput('missing_file', 'ChatGPT did not supply an attachment argument. Select the file in the private Site if the host did not attach it.');
+  if (typeof file === 'string') throw failInput('reference_only', 'ChatGPT passed a text reference instead of an attachment with a download URL. Select the actual file in the private Site.');
+  if (typeof file !== 'object' || Array.isArray(file)) {
+    throw failInput('invalid_file_object', 'ChatGPT did not supply an attachment object. Select the actual file in the private Site.');
+  }
+  if (typeof file.download_url !== 'string' || !file.download_url) {
+    throw failInput('missing_download_url', 'The attachment object did not include a download URL. Select the file in the private Site if the host only supplied a file ID.');
+  }
+  if (typeof file.file_id !== 'string' || !file.file_id) {
+    throw failInput('missing_file_id', 'The attachment object did not include a file ID. Select the file in the private Site.');
+  }
   let url;
   try { url = new URL(file?.download_url); } catch { /* incomplete attachment */ }
-  if (typeof file?.file_id !== 'string' || !file.file_id || !url || url.protocol !== 'https:'
+  if (!url || url.protocol !== 'https:'
       || !/^([a-z0-9-]+\.)+oaiusercontent\.com$/.test(url.hostname)
       || url.username || url.password || url.port || url.hash) {
-    throw new ImageMessageError(400, 'ChatGPT did not provide a trusted attachment URL. Use the upload tool with a real attachment or select the file in the private Site', 'attachment_input');
+    throw failInput('untrusted_download_url', 'ChatGPT did not provide a trusted attachment URL. Select the file in the private Site.');
   }
   let response;
   try {

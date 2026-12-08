@@ -95,8 +95,18 @@ test('real attachment bytes reach Feishu multipart and image messages use only t
       assert.equal(options.redirect, 'error');
       return new Response(png);
     });
-  await assert.rejects(readChatGPTAttachment({ download_url: 'https://files.oaiusercontent.com.example.com/foo', file_id: 'file-fixture' }, 'image',
-    () => assert.fail('untrusted URL was fetched')), /trusted attachment URL/);
+  for (const [file, reason] of [
+    [undefined, 'missing_file'], ['file-private-fixture', 'reference_only'],
+    [{ file_id: 'file-private-fixture' }, 'missing_download_url'],
+    [{ download_url: 'https://files.oaiusercontent.com/fixture' }, 'missing_file_id'],
+    [{ download_url: 'https://files.oaiusercontent.com.example.com/private-path', file_id: 'file-private-fixture' }, 'untrusted_download_url'],
+  ]) {
+    await assert.rejects(readChatGPTAttachment(file, 'image', () => assert.fail('invalid attachment was fetched')), (error) => {
+      assert.equal(error.upstream.input_reason, reason);
+      assert.doesNotMatch(JSON.stringify(error.details('safe-reference')), /private-fixture|private-path/);
+      return true;
+    });
+  }
   await assert.rejects(readChatGPTAttachment({ download_url: 'https://files.oaiusercontent.com/example', file_id: 'file-fixture' }, 'image',
     () => new Response(null, { status: 403 })), (error) => error.stage === 'attachment_download' && error.upstream.upstream_http_status === 403);
   await assert.rejects(readUpload([png], imageLimit + 1, 'image'), /10 MB/);
