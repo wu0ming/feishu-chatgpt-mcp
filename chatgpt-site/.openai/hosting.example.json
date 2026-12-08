@@ -1,4 +1,5 @@
 {
   "project_id": "REPLACE_WITH_YOUR_SITE_PROJECT_ID",
+  "d1": "DB",
   "capabilities": ["mcp"]
 }

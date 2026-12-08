@@ -1,42 +1,46 @@
 const protocolVersion = '2026-07-28';
 
-async function sendToBackend(env, rpc) {
+function relayTarget(env) {
   const endpoint = env.FEISHU_BACKEND;
   const token = env.SITE_RELAY_TOKEN?.trim();
-  if (!/^https:\/\/[a-z0-9-]+\.(?:[a-z0-9-]+\.)?run\.app\/mcp$/.test(endpoint ?? '')
-      || !/^[a-f0-9]{64}$/.test(token ?? '')) {
-    console.warn('Feishu relay configuration unavailable', { hasEndpoint: !!endpoint, hasCredential: !!token });
-    return { error: 'configuration' };
-  }
+  if (/^https:\/\/[a-z0-9-]+\.(?:[a-z0-9-]+\.)?run\.app\/mcp$/.test(endpoint ?? '')
+      && /^[a-f0-9]{64}$/.test(token ?? '')) return { endpoint, token };
+  console.warn('Feishu relay configuration unavailable', { hasEndpoint: !!endpoint, hasCredential: !!token });
+  return null;
+}
+
+async function sendToBackend(env, rpc, requestId = crypto.randomUUID()) {
+  const target = relayTarget(env);
+  if (!target) return { error: 'configuration', requestId };
+  const { endpoint, token } = target;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 56_000);
   try {
     const response = await fetch(endpoint, {
       method: 'POST', redirect: 'manual', signal: controller.signal,
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json',
-        Accept: 'application/json, text/event-stream' },
+        Accept: 'application/json, text/event-stream', 'X-Request-Id': requestId },
       body: JSON.stringify(rpc),
     });
     if (!response.ok) {
       console.warn('Feishu relay rejected', { status: response.status });
-      return { error: 'upstream-status', status: response.status };
+      return { error: 'upstream-status', status: response.status, requestId };
     }
-    return { result: await response.json() };
-  } catch (error) {
-    const message = String(error.message ?? '').replaceAll(token, '[redacted]').slice(0, 150);
-    console.warn('Feishu relay request failed', { type: error.name, message });
-    return { error: 'upstream-network' };
+    const result = await response.json().catch(() => null);
+    return result ? { result, requestId } : { error: 'upstream-json', status: response.status, requestId };
+  } catch {
+    console.warn('Feishu relay request failed');
+    return { error: controller.signal.aborted ? 'upstream-timeout' : 'upstream-network', requestId };
   } finally {
     clearTimeout(timer);
   }
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const path = new URL(request.url).pathname;
-    if (path === '/' && request.method === 'GET') {
-      return new Response('飞书 MCP', { headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
-    }
+    const dashboard = await serveDashboard(request, env, path);
+    if (dashboard) return dashboard;
     if (path === '/backend-status' && request.method === 'GET') {
       const check = await sendToBackend(env, { jsonrpc: '2.0', id: 1, method: 'initialize',
         params: { protocolVersion: '2025-11-25' } });
@@ -66,8 +70,15 @@ export default {
       case 'tools/call': {
         const viewer = request.headers.get('oai-authenticated-user-id');
         if (!viewer) return fail(id, -32001, 'Sign in as the Site owner', 401);
+        const started = Date.now();
         const backend = await sendToBackend(env, rpc);
-        if (!backend.result) return fail(id, -32000, 'Feishu backend is unavailable');
+        const args = rpc.params?.arguments;
+        const kind = callKinds.get(rpc.params?.name) ?? 'other';
+        const identity = kind === 'upload' ? 'tenant' : args?.identity === 'user' || args?.identity === 'tenant' ? args.identity : null;
+        const details = transferDetails(backend);
+        ctx.waitUntil(recordActivity(env.DB, kind, identity, upstreamOutcome(backend), Date.now() - started, details));
+        if (!backend.result) return Response.json(rpcResult(id, { isError: true, structuredContent: { error: details },
+          content: [{ type: 'text', text: JSON.stringify(details) }] }), { headers: { 'Cache-Control': 'no-store' } });
         return Response.json(backend.result, { headers: { 'Cache-Control': 'no-store' } });
       }
       default: return fail(id, -32601, 'Method not found');

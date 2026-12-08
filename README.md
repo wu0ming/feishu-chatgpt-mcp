@@ -27,11 +27,28 @@ flowchart LR
 | 路径 | 用途 |
 | --- | --- |
 | [backend/](backend/) | Cloud Run 服务、权限校验、OAuth 分批授权与续期、Docker 镜像和测试 |
-| [chatgpt-site/](chatgpt-site/) | 私有 MCP 插件入口和站点配置模板 |
+| [chatgpt-site/](chatgpt-site/) | 私有 MCP 插件入口、运维控制台和站点配置模板 |
+| [skills/feishu-workflow/](skills/feishu-workflow/) | 飞书工作流 Skill 与场景示例 |
 | [deploy-cloud-run.ps1](deploy-cloud-run.ps1) | 构建并部署后端 |
 | [backend/scope-allowlist.json](backend/scope-allowlist.json) | 分别配置应用和用户身份的权限白名单 |
 
 后端按飞书身份、具体接口和实际授权范围校验每次调用。仓库内的默认清单包含 306 项应用权限和 300 项用户权限。部署新应用时，先按实际需求缩小清单，再让飞书后台使用同一份权限配置。
+
+## 读取个人聊天与会议
+
+在 ChatGPT 选择飞书 MCP。用 `feishu_list_operations` 查可用操作，用 `feishu_read` 按 `user` 身份读取。
+
+| 场景 | 可用操作 |
+| --- | --- |
+| 查私聊、群聊与话题 | `im.chats.list`、`im.chats.search` 定位会话，`im.messages.list` 读会话历史和话题回复。用 `im.messages.search` 搜消息，再按 ID 回读正文 |
+| 查飞书妙记 | `minutes.minutes.search` 查妙记和跳转入口，`minutes.minutes.artifacts` 读已生成的逐字稿、关键词、摘要、章节和待办 |
+| 查历史会议与纪要 | `vc.meetings.search` 搜已结束的会议。已有纪要 ID 时，可用 `vc.notes.get`、`vc.notes.unified_transcript` 读取 |
+
+仓库默认清单缺少飞书邮箱读取、直接获取会议录制链接和原始视频下载的权限。如飞书返回妙记链接，可在飞书内打开，访问权限由飞书校验。具体用法见 [工作流示例](skills/feishu-workflow/references/workflows.md)。
+
+## 私有运维控制台
+
+打开私有 Site 首页检查后端状态、飞书授权、连通测试和近期调用，也可以从设备选择附件并发送至当前绑定账号。控制台使用 Sites 的 D1 数据库保存最近 30 天、最多 500 条调用状态，记录类型、身份、响应时间和诊断编号等，不保存消息正文、文件内容或令牌。
 
 ## 发送附件
 
@@ -50,9 +67,10 @@ npm test
 Pop-Location
 node chatgpt-site/build.mjs
 node --check chatgpt-site/dist/server/index.js
+node --test chatgpt-site/dashboard.test.mjs
 ```
 
-测试校验仓库自带清单的文件摘要、身份权限边界、HTTP 认证和未授权调用。替换清单后，请在 [server.test.mjs](backend/server.test.mjs) 更新对应的预期数量和摘要。官方接口目录由上游清单校验。
+测试校验仓库自带清单的文件摘要、身份权限边界、HTTP 认证和未授权调用。替换清单后，请在 [server.test.mjs](backend/server.test.mjs) 更新对应的预期数量和摘要。官方接口目录由上游清单校验。补充的只读操作同样受权限白名单限制。控制台测试覆盖状态探测、附件转发和活动记录。
 
 ## 新环境部署
 
@@ -105,7 +123,7 @@ Invoke-RestMethod -Method Post -Uri "$backend/admin/status" -Headers $headers
 ### 3. 发布私有 ChatGPT 入口
 
 1. 创建一个仅所有者可访问的 ChatGPT Site。在 Site 源码仓库的根目录准备 `chatgpt-site/` 中的文件，并把 `backend/protocol.mjs` 复制为同目录的 `protocol.mjs`。
-2. 将 `.openai/hosting.example.json` 复制为该 Site 源码的 `.openai/hosting.json`，填入新 Site 的项目 ID。在 Site 工作区执行 `node build.mjs`。
+2. 将 `.openai/hosting.example.json` 复制为该 Site 源码的 `.openai/hosting.json`，填入新 Site 的项目 ID，保留 `DB` 数据库绑定与 `drizzle/` 数据库迁移文件。在 Site 工作区执行 `node build.mjs`。
 3. 在 Site 生产环境配置 `FEISHU_BACKEND` 为实际 Cloud Run HTTPS 地址加 `/mcp`，把 `SITE_RELAY_TOKEN` 作为加密变量填入与 Secret Manager 相同的转发密钥，再私有发布启用了 MCP 的站点。
 4. 在手机或电脑的 ChatGPT 中选择该插件，可以先问「以用户身份读取飞书任务列表，最多 5 条，只告诉我条数」。
 

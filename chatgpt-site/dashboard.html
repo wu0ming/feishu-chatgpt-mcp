@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>飞书 MCP 控制台</title>
+  <link rel="stylesheet" href="/dashboard.css">
+  <script src="/dashboard.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"></span>飞书 MCP</div>
+      <nav aria-label="页面导航"><a href="#overview">概览</a><a href="#diagnostics">联通测试</a><a href="#images">发送附件</a><a href="#activity">调用日志</a></nav>
+      <span class="private-label">私有站点</span>
+    </div>
+  </header>
+  <main class="wrap">
+    <section id="overview" aria-labelledby="overview-title">
+      <div class="hero">
+        <div>
+          <h1 id="overview-title">飞书 MCP 控制台</h1>
+          <p class="route">ChatGPT <span aria-hidden="true">/</span> Cloud Run <span aria-hidden="true">/</span> 飞书</p>
+        </div>
+        <div class="hero-actions">
+          <button id="refresh-status" type="button" class="button hero-button">刷新状态</button>
+          <p id="checked-at" role="status">正在检查连接</p>
+        </div>
+      </div>
+      <div class="metrics" aria-label="连接状态">
+        <article class="metric" id="cloud-card">
+          <div class="metric-top"><h2>Cloud Run</h2><span class="pill" data-field="badge">检查中</span></div>
+          <p class="value" data-field="value">—</p><p class="muted" data-field="detail">MCP 握手</p>
+        </article>
+        <article class="metric" id="tenant-card">
+          <div class="metric-top"><h2>飞书应用身份</h2><span class="pill" data-field="badge">检查中</span></div>
+          <p class="value" data-field="value">—</p><p class="muted" data-field="detail">租户授权权限</p>
+        </article>
+        <article class="metric" id="user-card">
+          <div class="metric-top"><h2>飞书用户身份</h2><span class="pill" data-field="badge">检查中</span></div>
+          <p class="value" data-field="value">—</p><p class="muted" data-field="detail">已保存的用户授权</p>
+        </article>
+      </div>
+    </section>
+    <section id="diagnostics" class="panel" aria-labelledby="diagnostics-title">
+      <div class="section-head">
+        <div><h2 id="diagnostics-title">联通测试</h2><p class="muted">依次检查 MCP 握手和应用授权，再用用户身份读取飞书任务。</p></div>
+        <button id="run-test" type="button" class="button primary">运行只读测试</button>
+      </div>
+      <ol class="checks" aria-label="测试步骤">
+        <li><span class="step-dot" aria-hidden="true"></span><div><strong>Cloud Run 握手</strong><span class="step-result">待运行</span></div></li>
+        <li><span class="step-dot" aria-hidden="true"></span><div><strong>飞书应用授权</strong><span class="step-result">待运行</span></div></li>
+        <li><span class="step-dot" aria-hidden="true"></span><div><strong>飞书任务读取</strong><span class="step-result">待运行</span></div></li>
+      </ol>
+      <p id="test-feedback" class="section-feedback" role="status" hidden></p>
+    </section>
+    <section id="images" class="panel" aria-labelledby="images-title">
+      <div class="section-head">
+        <div><h2 id="images-title">发送附件</h2><p class="muted">选择设备里的文件，由飞书机器人发到你已授权的账号。</p></div>
+      </div>
+      <div class="image-controls">
+        <div class="image-picker">
+          <label for="image-files">选择文件</label>
+          <input id="image-files" type="file" accept=".png,.jpg,.jpeg,.webp,.gif,.html,.htm,.pdf,.pptx" multiple aria-describedby="image-formats">
+          <p id="image-formats" class="muted">图片最多 10 MB。HTML、PDF、PPTX 文件最多 30 MB。可多选。</p>
+        </div>
+        <button id="send-images" type="button" class="button primary" disabled>发送到我的飞书</button>
+      </div>
+      <ul id="image-results" class="image-results" hidden></ul>
+      <p id="image-feedback" class="section-feedback" role="status" hidden></p>
+    </section>
+    <section id="activity" class="panel log-panel" aria-labelledby="activity-title">
+      <div class="section-head">
+        <div><h2 id="activity-title">调用日志</h2><p class="muted">查看近期通过此 Site 发出的工具调用和联通测试。</p></div>
+        <div class="log-actions">
+          <label class="sr-only" for="log-filter">筛选结果</label>
+          <select id="log-filter" class="button"><option value="all">全部结果</option><option value="failed">仅失败</option></select>
+          <button id="refresh-logs" type="button" class="button">刷新日志</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">时间</th><th scope="col">类别</th><th scope="col">身份</th><th scope="col">结果</th><th scope="col">耗时</th></tr></thead>
+          <tbody id="log-rows"></tbody>
+        </table>
+      </div>
+      <p id="log-feedback" role="status" class="log-feedback">正在读取日志</p>
+    </section>
+  </main>
+  <footer class="wrap footer">可查询最近 30 天的日志，最多记录 500 条。仅记录调用结果和运行信息。</footer>
+</body>
+</html>
