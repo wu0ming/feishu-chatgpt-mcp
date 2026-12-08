@@ -62,7 +62,12 @@ test('HTTP authentication and early permission rejection', async (t) => {
   });
   assert.equal((await send('tools/list', {}, 'incorrect')).status, 401);
   assert.equal((await send('tools/list', {}, relay, '/admin/audit')).status, 401);
-  assert.equal((await (await send('initialize', { protocolVersion: '2025-06-18' })).json()).result.protocolVersion, '2025-06-18');
+  const initialization = (await (await send('initialize', { protocolVersion: '2025-06-18' })).json()).result;
+  assert.equal(initialization.protocolVersion, '2025-06-18');
+  assert.match(initialization.instructions, /feishu_list_operations/);
+  assert.match(initialization.instructions, /image_key/);
+  const discovery = (await (await send('server/discover')).json()).result;
+  assert.equal(discovery.instructions, initialization.instructions);
   const { tools } = (await (await send('tools/list')).json()).result;
   assert.deepEqual(tools.find((tool) => tool.name === 'feishu_upload_image')?._meta['openai/fileParams'], ['file']);
   assert.deepEqual(tools.find((tool) => tool.name === 'feishu_upload_file')?._meta['openai/fileParams'], ['file']);

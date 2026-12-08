@@ -1,4 +1,10 @@
 const emptyObject = { type: 'object', additionalProperties: false, properties: {} };
+const instructions = [
+  '使用 feishu_list_operations 确认当前可用操作、身份和字段。个人飞书数据用 user，应用资源用 tenant，并先核对目录支持的身份。',
+  '写入前核对用户授权和具体目标。更新已有资源时先读当前内容，只修改用户指定的字段。',
+  '图片或文件先通过专用工具上传，取得 image_key 或 file_key 后，用 tenant 身份执行 im.messages.create，收件人为已绑定账号。',
+  '按接口实际分页字段读取。写入超时或结果不明确时先查询目标状态或回执，确认执行结果后再决定是否重试。',
+].join(' ');
 const identity = { type: 'string', enum: ['user', 'tenant'], description: 'Choose the Feishu identity explicitly.' };
 const invocation = {
   type: 'object', additionalProperties: false, required: ['operation', 'identity'],
@@ -40,6 +46,6 @@ export function rpcResult(id, result) {
 }
 
 export function initResult(version) {
-  return { protocolVersion: version, capabilities: { tools: {} },
+  return { protocolVersion: version, capabilities: { tools: {} }, instructions,
     serverInfo: { name: 'feishu-mcp-private', version: '0.1.0' } };
 }
