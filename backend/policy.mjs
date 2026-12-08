@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { sendOperation, sendScope } from './image-messages.mjs';
+import { sendOperation, sendScope, uploadScope } from './image-messages.mjs';
 
 const scopeFormat = /^[a-z][a-z0-9_.:-]+$/;
 const operationFormat = /^[a-z][a-z0-9_.-]+$/;
@@ -61,9 +61,16 @@ export function loadOperations(catalogRoot, policy) {
     result.set(sendOperation, {
       name: sendOperation, route: '/open-apis/im/v1/messages', method: 'POST', mutates: true,
       scopeOptions: { tenant: [[sendScope]] }, risk: 'high-risk-write',
-      description: 'Send an uploaded image as the bot to the authorized Feishu account. The recipient is fixed.',
-      parameters: {}, body: { image_key: { type: 'string', required: true } },
+      description: 'Send an uploaded image_key or file_key as the bot to the authorized Feishu account.',
+      parameters: {}, body: { image_key: { type: 'string' }, file_key: { type: 'string' } },
     });
+  }
+  if (policy.scopes.tenant.includes(uploadScope)) {
+    for (const [resource, tool] of [['images', 'feishu_upload_image'], ['files', 'feishu_upload_file']]) {
+      const name = `im.${resource}.create`;
+      result.set(name, { name, tool, route: `/open-apis/im/v1/${resource}`, method: 'POST', mutates: true,
+        scopeOptions: { tenant: [[uploadScope]] }, risk: 'write', description: `Use ${tool} with the actual attachment.`, parameters: {}, body: {} });
+    }
   }
   return result;
 }

@@ -4,25 +4,46 @@ export const uploadScope = 'im:resource';
 export const sendScope = 'im:message:send_as_bot';
 export const sendOperation = 'im.messages.create';
 export const imageLimit = 10_000_000;
+export const fileLimit = 30_000_000;
 const endpoint = 'https://open.feishu.cn/open-apis/im/v1';
 
 export class ImageMessageError extends Error {
-  constructor(status, message) {
+  constructor(status, message, stage = 'validation', upstream = {}) {
     super(message);
     this.status = status;
+    this.stage = stage;
+    this.upstream = upstream;
+  }
+
+  details(id) {
+    return { stage: this.stage, http_status: this.status, ...this.upstream, request_id: id, message: this.message };
   }
 }
 
-export async function readImage(body, length) {
-  if (Number(length) > imageLimit) throw new ImageMessageError(413, 'Image exceeds the 10 MB limit');
+async function readBytes(body, length, limit, stage = 'receive_bytes') {
+  const overLimit = () => new ImageMessageError(413, `Attachment exceeds the ${limit / 1_000_000} MB limit`, stage);
+  if (Number(length) > limit) {
+    if (typeof body.cancel === 'function') await body.cancel().catch(() => {});
+    throw overLimit();
+  }
   const chunks = [];
   let size = 0;
-  for await (const chunk of body) {
-    size += chunk.byteLength;
-    if (size > imageLimit) throw new ImageMessageError(413, 'Image exceeds the 10 MB limit');
-    chunks.push(chunk);
+  try {
+    for await (const chunk of body) {
+      size += chunk.byteLength;
+      if (size > limit) throw overLimit();
+      chunks.push(chunk);
+    }
+  } catch (error) {
+    if (error instanceof ImageMessageError) throw error;
+    throw new ImageMessageError(422, 'Attachment transfer ended before the file could be read', stage);
   }
-  const bytes = Buffer.concat(chunks, size);
+  if (size === 0) throw new ImageMessageError(400, 'Attachment is empty', stage);
+  return Buffer.concat(chunks, size);
+}
+
+function identifyImage(bytes) {
+  const size = bytes.length;
   const header = bytes.toString('ascii', 0, 12);
   if (size > 24 && bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))
       && bytes.readUInt32BE(8) === 13 && bytes.toString('ascii', 12, 16) === 'IHDR') {
@@ -40,81 +61,131 @@ export async function readImage(body, length) {
   throw new ImageMessageError(415, 'Choose a PNG, JPEG, WebP or GIF image');
 }
 
-export async function readChatGPTImage(file, request = fetch) {
+const documentTypes = {
+  html: { mime: 'text/html', type: 'stream' },
+  pdf: { mime: 'application/pdf', type: 'pdf' },
+  pptx: { mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', type: 'ppt' },
+};
+
+function identifyFile(bytes, name, mime) {
+  const isPdf = bytes.subarray(0, 5).toString('ascii') === '%PDF-';
+  const isPptx = bytes.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 3, 4])) && bytes.includes('ppt/presentation.xml');
+  const isHtml = /^\uFEFF?\s*(?:<!doctype\s+html\b|<!--|<[a-z][\w-]*[\s>/])/i.test(bytes.toString('utf8', 0, 4096)) && !bytes.includes(0);
+  const extension = name?.match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase();
+  const expected = extension === 'htm' ? 'html' : extension;
+  const actual = isPdf ? 'pdf' : isPptx ? 'pptx' : isHtml ? 'html' : null;
+  if (!actual || (expected && expected !== actual)) throw new ImageMessageError(415, 'Choose an HTML, PDF or PPTX file with matching file contents');
+  const type = documentTypes[actual];
+  if (mime && mime !== 'application/octet-stream' && Object.values(documentTypes).some((entry) => entry.mime === mime) && mime !== type.mime) {
+    throw new ImageMessageError(415, 'The file media type does not match its contents');
+  }
+  const filename = typeof name === 'string' && /^[\p{L}\p{M}\p{N} ._()\-]{1,110}$/u.test(name)
+    ? name : `attachment.${actual}`;
+  return { bytes, filename, type: type.mime, fileType: type.type };
+}
+
+export async function readUpload(body, length, kind, name, mime, stage) {
+  const bytes = await readBytes(body, length, kind === 'file' ? fileLimit : imageLimit, stage);
+  return kind === 'file' ? identifyFile(bytes, name, mime) : identifyImage(bytes);
+}
+
+export async function readChatGPTAttachment(file, kind, request = fetch) {
   let url;
   try { url = new URL(file?.download_url); } catch { /* incomplete attachment */ }
   if (typeof file?.file_id !== 'string' || !file.file_id || !url || url.protocol !== 'https:'
-      || !/^([a-z0-9-]+\.)*files\.oaiusercontent\.com$/.test(url.hostname)
+      || !/^([a-z0-9-]+\.)+oaiusercontent\.com$/.test(url.hostname)
       || url.username || url.password || url.port || url.hash) {
-    throw new ImageMessageError(400, 'Attach an image file in ChatGPT or upload it through the private Site');
+    throw new ImageMessageError(400, 'ChatGPT did not provide a trusted attachment URL. Use the upload tool with a real attachment or select the file in the private Site', 'attachment_input');
   }
   let response;
   try {
     response = await request(url, { redirect: 'error', signal: AbortSignal.timeout(20_000) });
   } catch {
-    throw new ImageMessageError(422, 'Could not download the attachment. Attach it again or use the private Site');
+    throw new ImageMessageError(422, 'Could not download the attachment. Attach it again or use the private Site', 'attachment_download');
   }
-  if (!response.ok || !response.body) throw new ImageMessageError(422, 'Attachment expired or is unavailable');
-  return readImage(response.body, response.headers.get('content-length'));
+  if (!response.ok || !response.body) {
+    if (response.body) await response.body.cancel().catch(() => {});
+    throw new ImageMessageError(422, 'Attachment expired or is unavailable', 'attachment_download', { upstream_http_status: response.status });
+  }
+  return readUpload(response.body, response.headers.get('content-length'), kind, file.file_name, file.mime_type, 'attachment_download');
 }
 
-const keyPattern = /^img_[A-Za-z0-9_-]{1,192}$/;
+const keyPatterns = { image_key: /^img_[A-Za-z0-9_-]{1,192}$/, file_key: /^file_[A-Za-z0-9_-]{1,192}$/ };
 
-export function imageKeyFromArgs(args) {
-  if (args.path !== undefined || args.query !== undefined || !args.body || typeof args.body !== 'object'
-      || Object.keys(args.body).length !== 1 || typeof args.body.image_key !== 'string' || !keyPattern.test(args.body.image_key)) {
-    throw new ImageMessageError(400, 'Use only body.image_key from an uploaded image. The recipient is the authorized account');
+export function messageResource(args) {
+  const fields = args.body && typeof args.body === 'object' ? Object.keys(args.body) : [];
+  const field = fields[0];
+  if ([args.path, args.query].some((value) => value !== undefined && (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length))
+      || fields.length !== 1 || !Object.hasOwn(keyPatterns, field) || typeof args.body[field] !== 'string'
+      || !keyPatterns[field].test(args.body[field])) {
+    throw new ImageMessageError(400, 'Supply exactly one uploaded image_key or file_key. The recipient is the authorized account');
   }
-  return args.body.image_key;
+  return { field, key: args.body[field], type: field === 'image_key' ? 'image' : 'file' };
 }
 
 export function imageMessages(credentials, request = fetch) {
-  async function feishu(path, token, body, mime, action) {
+  async function feishu(path, token, body, mime, stage) {
     const headers = { Authorization: `Bearer ${token}` };
     if (mime) headers['Content-Type'] = mime;
+    let response;
     try {
-      const response = await request(endpoint + path, {
+      response = await request(endpoint + path, {
         method: 'POST', headers, body, redirect: 'error', signal: AbortSignal.timeout(20_000),
       });
-      const result = await response.json();
-      if (response.ok && result.code === 0) return result.data;
-      const code = Number.isSafeInteger(result.code) ? ` (code ${result.code})` : '';
-      throw new ImageMessageError(502, `Feishu ${action} failed${code}`);
     } catch (error) {
-      if (error instanceof ImageMessageError) throw error;
-      throw new ImageMessageError(502, `Feishu ${action} did not return a usable response`);
+      throw new ImageMessageError(error?.name === 'TimeoutError' ? 504 : 502, 'Could not reach the Feishu API', stage);
     }
+    const result = await response.json().catch(() => null);
+    if (response.ok && result?.code === 0) return result.data;
+    const provider = { upstream_http_status: response.status };
+    if (Number.isSafeInteger(result?.code)) provider.provider_code = result.code;
+    if (typeof result?.msg === 'string') {
+      provider.provider_message = result.msg.replaceAll(token, '[redacted]')
+        .replace(/https?:\/\/\S+|Bearer\s+\S+|[\w.+-]+@[\w.-]+|[\w-]{26,}/gi, '[redacted]')
+        .replace(/[\r\n\t\u0000-\u001f]/g, ' ').slice(0, 240);
+    }
+    throw new ImageMessageError(502, 'Feishu API rejected the request or returned an invalid response', stage, provider);
   }
 
   async function requireGrant(scope) {
-    const grant = await credentials.get('tenant');
-    if (!grant.scopes.has(scope)) throw new ImageMessageError(403, 'Image operation is outside the application permission allowlist');
+    const grant = await credentials.get('tenant').catch(() => {
+      throw new ImageMessageError(503, 'Unable to obtain or verify the Feishu application credential', 'authorize');
+    });
+    if (!grant.scopes.has(scope)) throw new ImageMessageError(403, 'The Feishu application permission allowlist excludes this operation', 'authorize');
     return grant.token;
   }
 
   return {
-    async upload(image) {
+    async upload(resource, kind = 'image') {
       const token = await requireGrant(uploadScope);
       const form = new FormData();
-      form.append('image_type', 'message');
-      form.append('image', new Blob([image.bytes], { type: image.type }), image.filename);
-      const data = await feishu('/images', token, form, null, 'image upload');
-      if (typeof data?.image_key !== 'string' || !keyPattern.test(data.image_key)) {
-        throw new ImageMessageError(502, 'Feishu did not return an image key');
+      const field = kind === 'file' ? 'file_key' : 'image_key';
+      if (kind === 'file') {
+        form.append('file_type', resource.fileType);
+        form.append('file_name', resource.filename);
+      } else {
+        form.append('image_type', 'message');
       }
-      return { image_key: data.image_key };
+      form.append(kind, new Blob([resource.bytes], { type: resource.type }), resource.filename);
+      const data = await feishu(kind === 'file' ? '/files' : '/images', token, form, null, 'feishu_upload');
+      if (typeof data?.[field] !== 'string' || !keyPatterns[field].test(data[field])) {
+        throw new ImageMessageError(502, 'Feishu did not return the upload key', 'feishu_upload', { upstream_http_status: 200, provider_code: 0 });
+      }
+      return { [field]: data[field] };
     },
-    async send(imageKey) {
+    async send({ field, key, type }) {
       const token = await requireGrant(sendScope);
-      const recipient = await credentials.ownerOpenId();
+      const recipient = await credentials.ownerOpenId().catch(() => {
+        throw new ImageMessageError(503, 'Unable to read the linked Feishu account', 'recipient');
+      });
       if (typeof recipient !== 'string' || !/^ou_[a-zA-Z0-9_]{1,128}$/.test(recipient)) {
-        throw new ImageMessageError(409, 'Authorize your Feishu account before sending an image');
+        throw new ImageMessageError(409, 'Authorize your Feishu account before sending attachments', 'recipient');
       }
-      const uuid = createHash('sha256').update(`${recipient}:${imageKey}`).digest('hex').slice(0, 40);
-      const body = JSON.stringify({ receive_id: recipient, msg_type: 'image', content: JSON.stringify({ image_key: imageKey }), uuid });
-      const data = await feishu('/messages?receive_id_type=open_id', token, body, 'application/json', 'image message');
+      const uuid = createHash('sha256').update(`${recipient}:${key}`).digest('hex').slice(0, 40);
+      const body = JSON.stringify({ receive_id: recipient, msg_type: type, content: JSON.stringify({ [field]: key }), uuid });
+      const data = await feishu('/messages?receive_id_type=open_id', token, body, 'application/json', 'feishu_send');
       if (typeof data?.message_id !== 'string' || !/^om_[a-zA-Z0-9_]{1,128}$/.test(data.message_id)) {
-        throw new ImageMessageError(502, 'Feishu did not return a message ID');
+        throw new ImageMessageError(502, 'Feishu did not return a message ID', 'feishu_send', { upstream_http_status: 200, provider_code: 0 });
       }
       return { sent: true, message_id: data.message_id };
     },

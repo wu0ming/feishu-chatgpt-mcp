@@ -1,4 +1,4 @@
-import { timingSafeEqual } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import { promisify } from 'node:util';
 import { execFile } from 'node:child_process';
@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { checkOperation, compileInvocation, loadOperations, loadScopePolicy, planUserBatches } from './policy.mjs';
 import { credentialStore } from './credentials.mjs';
 import { initResult, rpcResult, tools } from './protocol.mjs';
-import { ImageMessageError, imageKeyFromArgs, imageMessages, readChatGPTImage, readImage, sendOperation, uploadScope } from './image-messages.mjs';
+import { ImageMessageError, imageMessages, messageResource, readChatGPTAttachment, readUpload, sendOperation, uploadScope } from './image-messages.mjs';
 
 const exec = promisify(execFile);
 const here = (name) => fileURLToPath(new URL(name, import.meta.url));
@@ -23,6 +23,24 @@ const operations = loadOperations(here('catalog'), policy);
 const batches = planUserBatches(policy, operations);
 const credentials = credentialStore({ appId, appSecret, encryptionKey, policy, batches });
 const images = imageMessages(credentials);
+const uploadTools = new Map([['feishu_upload_image', 'image'], ['feishu_upload_file', 'file']]);
+const uploadRoutes = new Map([['/image-upload', 'image'], ['/file-upload', 'file']]);
+let inflightUploads = 0;
+
+async function uploadAttachment(kind, read) {
+  if (!policy.scopes.tenant.includes(uploadScope)) throw new ImageMessageError(403, 'Upload is outside the application permission allowlist', 'authorize');
+  if (inflightUploads >= 2) throw new ImageMessageError(429, 'Two uploads are in progress. Retry shortly', 'receive_bytes');
+  inflightUploads++;
+  try { return await images.upload(await read(), kind); } finally { inflightUploads--; }
+}
+
+function reportAttachmentFailure(error, id) {
+  const problem = error instanceof ImageMessageError ? error : new ImageMessageError(500, 'Unexpected attachment processing error', 'server');
+  const details = problem.details(id);
+  const { stage, http_status, upstream_http_status, provider_code, request_id } = details;
+  console.warn(JSON.stringify({ severity: 'WARNING', event: 'attachment_failure', stage, http_status, upstream_http_status, provider_code, request_id }));
+  return details;
+}
 const admin = new Map([['/admin/audit', credentials.audit], ['/admin/status', credentials.status]]);
 for (const batch of batches.keys()) {
   const number = batch + 1;
@@ -65,16 +83,14 @@ function listOperations(args) {
     name: op.name, description: op.description, identities: Object.keys(op.scopeOptions), risk: op.risk,
     path: op.route.match(/\{\w+\}/g)?.map((value) => value.slice(1, -1)) ?? [],
     query: Object.keys(op.parameters).filter((name) => op.parameters[name].location === 'query'),
-    body: Object.keys(op.body),
+    body: Object.keys(op.body), ...(op.tool ? { tool: op.tool } : {}),
   })), nextOffset: offset + 15 < matching.length ? offset + 15 : null };
 }
 
 async function callTool(name, args) {
   if (name === 'feishu_list_operations') return listOperations(args);
-  if (name === 'feishu_upload_image') {
-    if (!policy.scopes.tenant.includes(uploadScope)) throw new ImageMessageError(403, 'Image upload is outside the application permission allowlist');
-    return images.upload(await readChatGPTImage(args.file));
-  }
+  const uploadKind = uploadTools.get(name);
+  if (uploadKind) return uploadAttachment(uploadKind, () => readChatGPTAttachment(args.file, uploadKind));
   if (name === 'feishu_connection_status') {
     const probes = await Promise.allSettled([
       credentials.get('tenant').then(({ scopes }) => ({ ready: true, scopes: scopes.size })),
@@ -89,8 +105,17 @@ async function callTool(name, args) {
   }
   const mutates = name === 'feishu_write';
   const ceiling = new Set(policy.scopes[args.identity]);
+  const attachmentOperation = operations.get(args.operation);
+  if (attachmentOperation?.tool || args.operation === sendOperation) {
+    try { checkOperation(operations, args.operation, args.identity, mutates, ceiling); } catch {
+      throw new ImageMessageError(403, 'This attachment operation requires the authorized tenant identity', 'authorize');
+    }
+    if (attachmentOperation?.tool) {
+      throw new ImageMessageError(400, `Call ${attachmentOperation.tool} with a real ChatGPT attachment. A /mnt/data path or filename does not carry file bytes. You can also select the file in the private Site`, 'attachment_input');
+    }
+    return images.send(messageResource(args));
+  }
   const operation = checkOperation(operations, args.operation, args.identity, mutates, ceiling);
-  if (operation.name === sendOperation) return images.send(imageKeyFromArgs(args));
   const command = compileInvocation(operation, args.identity, args);
   const credential = await credentials.get(args.identity, operation.scopeOptions[args.identity]);
   checkOperation(operations, args.operation, args.identity, mutates, credential.scopes);
@@ -108,20 +133,24 @@ async function callTool(name, args) {
 
 const server = createServer(async (req, res) => {
   const path = req.url;
+  const uploadKind = uploadRoutes.get(path);
+  const inputId = req.headers['x-request-id'];
+  const requestId = typeof inputId === 'string' && /^[a-f0-9-]{36}$/.test(inputId) ? inputId : randomUUID();
   if (path === '/healthz' && req.method === 'GET') return reply(res, 200, { ready: true });
-  if (!admin.has(path) && path !== '/mcp' && path !== '/image-upload') return reply(res, 404);
+  if (!admin.has(path) && path !== '/mcp' && !uploadKind) return reply(res, 404);
   const isAdmin = admin.has(path);
   if (!authorized(req, isAdmin ? adminToken : relayToken)) return reply(res, 401, { error: 'Authentication required' });
   if (req.method !== 'POST') return reply(res, 405, { error: 'POST required' });
   try {
     if (isAdmin) return reply(res, 200, await admin.get(path)());
-    if (path === '/image-upload') {
-      if (!policy.scopes.tenant.includes(uploadScope)) return reply(res, 403, { error: 'Image upload is outside the application permission allowlist' });
-      if (!/^(?:image\/(?:png|jpeg|webp|gif)|application\/octet-stream)$/.test(req.headers['content-type'] ?? '')) {
-        return reply(res, 415, { error: 'Choose a PNG, JPEG, WebP or GIF image' });
+    if (uploadKind) {
+      let filename;
+      try { filename = decodeURIComponent(req.headers['x-upload-name'] ?? ''); } catch {
+        throw new ImageMessageError(400, 'Invalid upload filename encoding', 'receive_bytes');
       }
-      const image = await readImage(req.iterator({ destroyOnReturn: false }), req.headers['content-length']);
-      return reply(res, 200, await images.upload(image));
+      const resource = await uploadAttachment(uploadKind, () => readUpload(req.iterator({ destroyOnReturn: false }),
+        req.headers['content-length'], uploadKind, filename, req.headers['content-type']));
+      return reply(res, 200, resource);
     }
     if (!req.headers['content-type']?.toLowerCase().startsWith('application/json')) return reply(res, 415);
     const request = await readRequest(req);
@@ -145,14 +174,23 @@ const server = createServer(async (req, res) => {
           const result = await callTool(request.params?.name, args);
           return respond({ content: [{ type: 'text', text: JSON.stringify(result) }] });
         } catch (error) {
-          const safe = error instanceof ImageMessageError || /^(Operation unavailable|Not permitted|Unknown tool|Invalid |Unexpected |Expected parameter|Feishu (CLI request failed|user authorization)|Live Feishu tenant|Unsupported route|Result exceeds)/.test(error.message);
+          const media = uploadTools.has(request.params?.name) || args.operation === sendOperation || operations.get(args.operation)?.tool;
+          if (media) {
+            const details = reportAttachmentFailure(error, requestId);
+            return respond({ isError: true, structuredContent: { error: details },
+              content: [{ type: 'text', text: JSON.stringify(details) }] });
+          }
+          const safe = /^(Operation unavailable|Not permitted|Unknown tool|Invalid |Unexpected |Expected parameter|Feishu (CLI request failed|user authorization)|Live Feishu tenant|Unsupported route|Result exceeds)/.test(error.message);
           return respond({ isError: true, content: [{ type: 'text', text: safe ? error.message : 'Feishu operation failed' }] });
         }
       }
       default: return fail(-32601, 'MCP method not found');
     }
   } catch (error) {
-    if (error instanceof ImageMessageError) return reply(res, error.status, { error: error.message });
+    if (uploadKind) {
+      const details = reportAttachmentFailure(error, requestId);
+      return reply(res, details.http_status, { error: details.message, details });
+    }
     const safe = isAdmin && /^(Feishu rejected|Unable to verify|Live Feishu|Unexpected Feishu|Invalid authorization|OAuth |Feishu granted|Feishu did not return|Feishu user authorization)/.test(error.message);
     return reply(res, 400, { error: safe ? error.message : 'Request could not be processed' });
   }

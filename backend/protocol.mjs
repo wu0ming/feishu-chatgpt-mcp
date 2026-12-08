@@ -10,6 +10,14 @@ const invocation = {
     body: { type: 'object', description: 'Named request body fields.' },
   },
 };
+const attachedFile = { type: 'object', additionalProperties: false, required: ['file'], properties: {
+  file: { type: 'object', additionalProperties: false, required: ['download_url', 'file_id'], properties: {
+    download_url: { type: 'string' }, file_id: { type: 'string' }, mime_type: { type: 'string' }, file_name: { type: 'string' },
+  } },
+} };
+const attachedFileTool = (name, title, description) => ({ name, title, description, inputSchema: attachedFile,
+  annotations: { readOnlyHint: false, openWorldHint: true, destructiveHint: false, idempotentHint: false },
+  _meta: { 'openai/fileParams': ['file'] } });
 export const tools = [
   { name: 'feishu_list_operations', description: 'List permitted Feishu operations, including their inputs and identity.',
     inputSchema: { type: 'object', additionalProperties: false,
@@ -19,15 +27,10 @@ export const tools = [
     inputSchema: invocation, annotations: { readOnlyHint: true, openWorldHint: true, destructiveHint: false } },
   { name: 'feishu_write', description: 'Run a known Feishu operation that modifies data. Only call after the user authorizes the specific operation and target.',
     inputSchema: invocation, annotations: { readOnlyHint: false, openWorldHint: true, destructiveHint: true, idempotentHint: false } },
-  { name: 'feishu_upload_image', title: 'Upload a Feishu message image',
-    description: 'Upload one actual ChatGPT image attachment to the Feishu bot. Returns image_key without sending a message. For an authorized delivery to the user, pass that key to feishu_write with operation im.messages.create, identity tenant and body.image_key. If ChatGPT cannot pass the attachment, use the private Site image form.',
-    inputSchema: { type: 'object', additionalProperties: false, required: ['file'], properties: {
-      file: { type: 'object', additionalProperties: false, required: ['download_url', 'file_id'], properties: {
-        download_url: { type: 'string' }, file_id: { type: 'string' }, mime_type: { type: 'string' }, file_name: { type: 'string' },
-      } },
-    } },
-    annotations: { readOnlyHint: false, openWorldHint: true, destructiveHint: false, idempotentHint: false },
-    _meta: { 'openai/fileParams': ['file'] } },
+  attachedFileTool('feishu_upload_image', 'Upload a Feishu message image',
+    'Use this tool for im.images.create. Pass the actual PNG, JPEG, WebP or GIF attachment via file. Do not supply a /mnt/data path or invent a download URL. Returns image_key. To send after user authorization, call feishu_write with im.messages.create, tenant and body.image_key. If the attachment is unavailable, use the private Site.'),
+  attachedFileTool('feishu_upload_file', 'Upload a Feishu message file',
+    'Use this tool for im.files.create. Pass the actual HTML, PDF or PPTX attachment via file. Do not supply a /mnt/data path or invent a download URL. Returns file_key. To send after user authorization, use feishu_write with im.messages.create, tenant and body.file_key. If the attachment is unavailable, use the private Site.'),
   { name: 'feishu_connection_status', description: 'Check which Feishu identities have usable credentials.',
     inputSchema: emptyObject, annotations: { readOnlyHint: true, openWorldHint: true, destructiveHint: false } },
 ];
