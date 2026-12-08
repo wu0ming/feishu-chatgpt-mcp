@@ -1,0 +1,8 @@
+node_modules/
+.npm-cache/
+*.test.mjs
+.git
+.env*
+*.pem
+*.key
+*service-account*.json
