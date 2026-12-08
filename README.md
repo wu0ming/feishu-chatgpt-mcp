@@ -1,6 +1,8 @@
 # 飞书 MCP for ChatGPT
 
-在 ChatGPT 中通过私有插件调用飞书。代码保留了已通过手机验收的架构，ChatGPT Sites 负责连接与访问控制，Cloud Run 调用官方 Lark CLI，Firestore 保存加密的用户授权令牌。两个服务都在云端运行。
+通过私有 ChatGPT 插件调用飞书，在手机或电脑上查询任务、日历等，也可执行白名单内的写入操作。Cloud Run 按需启动，无需在电脑上运行中继。
+
+本项目连接中国版飞书，使用一个飞书自建应用和一个仅所有者可访问的 ChatGPT Site。部署需要能发布私有 MCP 的 ChatGPT Sites 账号，以及已启用结算的 Google Cloud 项目。
 
 ```mermaid
 flowchart LR
@@ -11,12 +13,16 @@ flowchart LR
   C --> F["Secret Manager"]
 ```
 
-## 仓库内容
+## 项目结构
 
-- `backend/` 包含 Cloud Run 服务、权限检查、OAuth 分批与续期、容器构建和已有测试。
-- `chatgpt-site/` 包含私有插件入口和站点配置示例。
-- `deploy-cloud-run.ps1` 构建并部署后端，使用调用时指定的项目和飞书 App ID。
-- `backend/scope-allowlist.json` 保留原始授权清单，包含 306 项应用权限和 300 项用户权限。上线版本映射了 151 个有官方元数据的操作，白名单是许可上限，清单内的权限可能还需要新增明确的接口映射。
+| 路径 | 用途 |
+| --- | --- |
+| [backend/](backend/) | Cloud Run 服务、权限校验、OAuth 分批授权与续期、Docker 镜像和测试 |
+| [chatgpt-site/](chatgpt-site/) | 私有 MCP 插件入口和站点配置模板 |
+| [deploy-cloud-run.ps1](deploy-cloud-run.ps1) | 构建并部署后端 |
+| [backend/scope-allowlist.json](backend/scope-allowlist.json) | 分别配置应用和用户身份的权限白名单 |
+
+后端按飞书身份、具体接口和实际授权范围校验每次调用。仓库内的默认清单包含 306 项应用权限和 300 项用户权限，目前有 151 个操作映射到官方接口。部署新应用时，先按实际需求缩小清单，再让飞书后台使用同一份权限配置。
 
 ## 本地验证
 
@@ -31,14 +37,14 @@ node chatgpt-site/build.mjs
 node --check chatgpt-site/dist/server/index.js
 ```
 
-原始清单和官方接口目录的字节内容有校验。为其他应用替换授权清单时，应同步更新测试中的预期数量和文件摘要，并核对应用后台实际启用的权限。
+测试校验仓库自带清单的文件摘要、身份权限边界、HTTP 认证和未授权调用。替换清单后，请在 [server.test.mjs](backend/server.test.mjs) 更新对应的预期数量和摘要。官方接口目录由上游清单校验。
 
 ## 新环境部署
 
-### Google Cloud 和飞书
+### 1. 准备 Google Cloud 和飞书
 
 1. 准备有 Billing 的 Google Cloud 项目，启用 `run.googleapis.com`、`artifactregistry.googleapis.com`、`cloudbuild.googleapis.com`、`firestore.googleapis.com` 和 `secretmanager.googleapis.com`。
-2. 在所选区域创建名为 `feishu-mcp` 的 Docker 镜像仓库，在同一区域创建 Firestore Native 的 `(default)` 数据库。创建 `feishu-mcp-runtime` 服务账号，授予该账号项目内的 `roles/datastore.user`。构建身份需要能写入这个镜像仓库。
+2. 在所选区域创建名为 `feishu-mcp` 的 Docker 镜像仓库，在同一区域创建 Firestore Native 的 `(default)` 数据库。创建 `feishu-mcp-runtime` 服务账号，授予该账号项目内的 `roles/datastore.user`。构建身份需要能写入这个镜像仓库。运行脚本的账号还需要能部署 Cloud Run 并使用该服务账号。
 3. 在 Secret Manager 建立下列密钥，为运行身份逐个授予 `roles/secretmanager.secretAccessor`，并添加可用版本。
 
 | Secret Manager 条目 | 值 |
@@ -48,8 +54,8 @@ node --check chatgpt-site/dist/server/index.js
 | `mcp-operator` | 独立的随机 32 字节，编码为 64 字符小写十六进制，用于运营接口 |
 | `feishu-token-encryption` | 独立的随机 32 字节，编码为 64 字符小写十六进制，用于 Firestore 令牌加密 |
 
-4. 对照 `scope-allowlist.json`，核对飞书自建应用已发布的应用与用户权限。录入新密钥时直接使用 Secret Manager 的安全界面。保留加密密钥旧版本直到完成令牌迁移或重新授权，否则已有加密令牌将无法解密。
-5. 使用支持 PowerShell 的终端运行下列命令。后端按请求计费，实例数设置为 0 到 1。HTTPS 地址用于连接私有 Site，MCP 和管理接口各自校验凭据。
+4. 对照权限清单，核对飞书自建应用已发布的应用与用户权限。通过 Secret Manager 录入部署凭据。轮换令牌加密密钥前，先安排已有令牌的迁移或重新授权。
+5. 在 PowerShell 中运行部署脚本，将输出的 Cloud Run 地址记下。默认区域是 `us-central1`，可用 `-Region` 指定。后端按请求计费，实例数为 0 到 1。
 
 ```powershell
 ./deploy-cloud-run.ps1 -ProjectId '<google-project-id>' -FeishuAppId '<cli_app_id>'
@@ -57,9 +63,9 @@ node --check chatgpt-site/dist/server/index.js
 
 需要费用提醒时，在 Cloud Billing 的 **Budgets & alerts** 为此项目单独建立预算和邮件阈值。
 
-### 按白名单完成飞书用户授权
+### 2. 完成飞书用户授权
 
-使用部署输出的 Cloud Run 域名。在本地终端加载运营凭据，Cloud Run 安全地向飞书交换并保存令牌。
+使用部署输出的 Cloud Run 域名。在本地终端加载运营凭据，Cloud Run 向飞书交换令牌并加密保存至 Firestore。
 
 ```powershell
 $projectId = '<google-project-id>'
@@ -69,7 +75,7 @@ $headers = @{ Authorization = "Bearer $operator" }
 Invoke-RestMethod -Method Post -Uri "$backend/admin/audit" -Headers $headers
 ```
 
-确认两种身份的 `missing` 和 `extra` 均为空，再依次处理批次 1 和 2。授权 URL 短时有效，由同一个飞书账号打开并确认。需要从手机唤起飞书时，使用 [飞书 AppLink](https://open.feishu.cn/document/uAjLw4CM/uYjL24iN/mobile-app) 将原始授权 URL 包装成飞书客户端链接。
+确认两种身份的 `missing` 和 `extra` 均为空，再依次处理批次 1 和 2。授权 URL 短时有效，请用同一个飞书账号打开并确认。手机可通过飞书客户端链接进入授权页。[飞书 AppLink 文档](https://open.feishu.cn/document/uAjLw4CM/uYjL24iN/mobile-app)
 
 ```powershell
 $batch = 1 # 完成后改成 2
@@ -79,16 +85,20 @@ Invoke-RestMethod -Method Post -Uri "$backend/admin/complete/$batch" -Headers $h
 Invoke-RestMethod -Method Post -Uri "$backend/admin/status" -Headers $headers
 ```
 
-后端按请求续期。如果需要验证某一批的刷新流程，可调用 `POST /admin/refresh/1` 或 `POST /admin/refresh/2`。
+当 `/admin/status` 返回 `ready: true` 时，确认 `scopes` 达到本次预期，且两批的 `missing` 均为 0。后端在使用令牌时检查是否需要续期。也可调用 `POST /admin/refresh/1` 或 `POST /admin/refresh/2` 验证刷新。
 
-### 发布 ChatGPT 入口
+### 3. 发布私有 ChatGPT 入口
 
 1. 创建一个仅所有者可访问的 ChatGPT Site。在 Site 源码仓库的根目录准备 `chatgpt-site/` 中的文件，并把 `backend/protocol.mjs` 复制为同目录的 `protocol.mjs`。
 2. 将 `.openai/hosting.example.json` 复制为该 Site 源码的 `.openai/hosting.json`，填入新 Site 的项目 ID。在 Site 工作区执行 `node build.mjs`。
 3. 在 Site 生产环境配置 `FEISHU_BACKEND` 为实际 Cloud Run HTTPS 地址加 `/mcp`，把 `SITE_RELAY_TOKEN` 作为加密变量填入与 Secret Manager 相同的转发密钥，再私有发布启用了 MCP 的站点。
-4. 在手机或电脑的 ChatGPT 中选择该插件。例如可以问「以用户身份读取飞书任务列表，最多 5 条，只告诉我条数」。
+4. 在手机或电脑的 ChatGPT 中选择该插件，可以先问「以用户身份读取飞书任务列表，最多 5 条，只告诉我条数」。
 
-Cloud Run 的 `/mcp` 在缺少正确转发凭据时应返回 401。私有站点的 `/backend-status` 可用来检查站点能否和 Cloud Run 完成握手。
+### 4. 验收连接
+
+- 私有站点的 `/backend-status` 应返回 `ready: true` 和协议版本。
+- 直接访问 Cloud Run 的 `/mcp` 时，缺少正确的转发凭据应返回 HTTP 401。
+- 在 ChatGPT 中用用户身份发起一次只读查询，确认从插件入口到飞书的整条链路。测试写入时可使用自己创建的私密临时资源，回读后清理。
 
 ## 上游
 
