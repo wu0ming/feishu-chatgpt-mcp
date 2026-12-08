@@ -37,8 +37,8 @@ async function uploadAttachment(kind, read) {
 function reportAttachmentFailure(error, id) {
   const problem = error instanceof ImageMessageError ? error : new ImageMessageError(500, 'Unexpected attachment processing error', 'server');
   const details = problem.details(id);
-  const { stage, http_status, upstream_http_status, provider_code, request_id, input_reason } = details;
-  console.warn(JSON.stringify({ severity: 'WARNING', event: 'attachment_failure', stage, http_status, upstream_http_status, provider_code, request_id, input_reason }));
+  const { stage, http_status, upstream_http_status, provider_code, request_id, input_reason, origin_family } = details;
+  console.warn(JSON.stringify({ severity: 'WARNING', event: 'attachment_failure', stage, http_status, upstream_http_status, provider_code, request_id, input_reason, origin_family }));
   return details;
 }
 const admin = new Map([['/admin/audit', credentials.audit], ['/admin/status', credentials.status]]);

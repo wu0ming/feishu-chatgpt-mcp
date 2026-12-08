@@ -103,11 +103,24 @@ export async function readChatGPTAttachment(file, kind, request = fetch) {
     throw failInput('missing_file_id', 'The attachment object did not include a file ID. Select the file in the private Site.');
   }
   let url;
-  try { url = new URL(file?.download_url); } catch { /* incomplete attachment */ }
-  if (!url || url.protocol !== 'https:'
-      || !/^([a-z0-9-]+\.)+oaiusercontent\.com$/.test(url.hostname)
-      || url.username || url.password || url.port || url.hash) {
-    throw failInput('untrusted_download_url', 'ChatGPT did not provide a trusted attachment URL. Select the file in the private Site.');
+  try { url = new URL(file.download_url); } catch { /* not an absolute URL */ }
+  if (!url) {
+    const reason = file.download_url.startsWith('/') ? 'local_download_path' : 'invalid_download_url';
+    throw failInput(reason, 'The attachment download value is not an absolute HTTPS URL. Select the file in the private Site.');
+  }
+  if (url.protocol !== 'https:') {
+    const reason = { 'file:': 'file_scheme', 'sandbox:': 'sandbox_scheme', 'blob:': 'blob_scheme', 'data:': 'data_scheme', 'http:': 'http_scheme' }[url.protocol];
+    throw failInput(reason ?? 'unsupported_download_scheme', 'The attachment URL did not use HTTPS. Select the file in the private Site.');
+  }
+  if (url.username || url.password || url.port || url.hash) {
+    throw failInput('unsupported_download_url_options', 'The attachment URL contains unsupported options. Select the file in the private Site.');
+  }
+  if (!/^([a-z0-9-]+\.)+oaiusercontent\.com$/.test(url.hostname)) {
+    const knownOrigins = ['chatgpt.com', 'openai.com', 'oaistatic.com', 'chatgptusercontent.com',
+      'blob.core.windows.net', 'amazonaws.com', 'googleusercontent.com', 'cloudfront.net'];
+    const origin_family = knownOrigins.find((suffix) => url.hostname === suffix || url.hostname.endsWith(`.${suffix}`)) ?? 'other';
+    throw new ImageMessageError(400, 'The attachment URL uses an unverified host. Select the file in the private Site.',
+      'attachment_input', { input_reason: 'untrusted_download_host', origin_family });
   }
   let response;
   try {

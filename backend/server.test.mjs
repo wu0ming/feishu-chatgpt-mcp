@@ -99,7 +99,11 @@ test('real attachment bytes reach Feishu multipart and image messages use only t
     [undefined, 'missing_file'], ['file-private-fixture', 'reference_only'],
     [{ file_id: 'file-private-fixture' }, 'missing_download_url'],
     [{ download_url: 'https://files.oaiusercontent.com/fixture' }, 'missing_file_id'],
-    [{ download_url: 'https://files.oaiusercontent.com.example.com/private-path', file_id: 'file-private-fixture' }, 'untrusted_download_url'],
+    [{ download_url: '/mnt/data/private-path', file_id: 'file-private-fixture' }, 'local_download_path'],
+    [{ download_url: 'sandbox:/mnt/data/private-path', file_id: 'file-private-fixture' }, 'sandbox_scheme'],
+    [{ download_url: 'file:/mnt/data/private-path', file_id: 'file-private-fixture' }, 'file_scheme'],
+    [{ download_url: 'https://files.oaiusercontent.com/private-path#hidden', file_id: 'file-private-fixture' }, 'unsupported_download_url_options'],
+    [{ download_url: 'https://files.oaiusercontent.com.example.com/private-path', file_id: 'file-private-fixture' }, 'untrusted_download_host'],
   ]) {
     await assert.rejects(readChatGPTAttachment(file, 'image', () => assert.fail('invalid attachment was fetched')), (error) => {
       assert.equal(error.upstream.input_reason, reason);
