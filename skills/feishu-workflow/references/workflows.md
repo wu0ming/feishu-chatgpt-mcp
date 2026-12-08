@@ -29,6 +29,19 @@
 2. 仅当用户要求写入时，查找当前目录中对应的任务写入或表格写入工具。普通工作表与多维表格独立识别。先读实际表头或字段，再按已有类型、权限和唯一标识定位要更新的位置。
 3. 目录缺少对应写入操作时，交付可复制的待办清单或表格行，并指出具体缺少的能力。支持写入时，保留其他字段，写入后校验每项结果。
 
+## 读取指定聊天过去三天的讨论
+
+1. 用 `user` 身份，查 `im.chats.list` 或 `im.chats.search`，取得对应 `chat_id`。已知对方的用户 ID 时，可先用 `im.chat_p2p.batch_query` 解析已有私聊。
+2. 调用 `im.messages.list`，设置 `query.container_id_type` 为 `chat`、`query.container_id` 为该 `chat_id`，用 Unix 秒传 `start_time` 和 `end_time`。读取话题回复时用 `thread` 和实际 `thread_id`。继续拉取时沿用原筛选条件与返回的分页标记。
+3. 用户给出关键词时，先调用 `im.messages.search`，把关键词放在 `body.query`。需要命中消息正文时，用 `im.messages.get` 或 `im.messages.mget` 回读并按上下文整理。
+
+## 查找妙记、会议纪要和回放
+
+1. 默认以 `user` 身份用 `minutes.minutes.search` 按标题或时间范围查找妙记。已知妙记链接时，从 `/minutes/` 后的路径段取 `minute_token`，去掉链接查询参数。用 `minutes.minutes.artifacts` 读取飞书生成的产物，说明哪些字段实际返回。
+2. 只有会议名称或时间线索时，可用 `vc.meetings.search`。按时间搜索时，将含时区的 ISO 8601 起止时间放入 `body.meeting_filter.start_time`。会议搜索的 `app_link` 是会议跳转入口。妙记搜索命中且返回妙记页面时，可把它作为回放入口注明打开仍由飞书校验访问权限。
+3. 取得会议纪要的 `note_id` 后，用 `vc.notes.get` 读取详情。需要逐字稿时用 `vc.notes.unified_transcript`，设置 `query.format` 为 `markdown` 或 `plain_text`，根据响应中的游标继续。会议 ID、妙记 token 和纪要 ID 分别使用。查不到、内容还在生成、权限不足时，说明具体结果。
+4. 如果用户要原始录像文件或录制链接，指出当前账号授权缺少录制文件读取权限，能提供的资料取决于查到的妙记和纪要。视频和文字证据分别标记。
+
 ## 把一张实际图片发到我的飞书
 
 1. 用 `feishu_upload_image` 的 `file` 参数提供本条实际图片附件，由客户端传递可下载的文件。取得 `image_key` 后按下例调用 `feishu_write`。普通附件改用 `feishu_upload_file`，将 `body` 里的键改为 `file_key`。

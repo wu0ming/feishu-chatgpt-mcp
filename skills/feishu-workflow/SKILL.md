@@ -1,6 +1,6 @@
 ---
 name: feishu-workflow
-description: 通过已连接的飞书 MCP 查询和处理任务、日历、文档、表格及会议待办，或向绑定账号发送附件。用于选择飞书身份和操作、控制写入范围、分页和排查失败。Use for Feishu or Lark operations through the connected Feishu MCP.
+description: 通过已连接的飞书 MCP 查询和处理任务、日历、文档和表格，读取个人聊天记录、妙记、会议纪要和逐字稿，查找会议回放入口，或向绑定账号发送附件。用于选择飞书身份、检查飞书邮箱等能力的授权、控制写入范围、分页和排查失败。Use for Feishu or Lark operations through the connected Feishu MCP.
 ---
 
 # 飞书工作流
@@ -16,6 +16,9 @@ description: 通过已连接的飞书 MCP 查询和处理任务、日历、文�
 
 - **任务与日历**。先列出匹配项，再在需要时取详情、区分完成状态或核对时间。查看未完成任务使用当前目录支持的 `task.tasks.list`。新增、完成或更新前先检查目录是否真的有对应的写入操作。
 - **文档、普通电子表格和多维表格**。先识别资源类型，再读取对应文档、表或字段，核对行、记录和列的标识。普通电子表格使用 `sheets.` 目录。多维表格先查 `bitable.` 或 `base.`，目录没有对应能力时说明限制，只在用户接受时采用其他格式。
+- **个人聊天记录**。使用 `user` 身份。按会话定位用 `im.chats.list` 或 `im.chats.search`，然后用 `im.messages.list` 读取时间范围内的私聊、群聊或话题回复。按消息关键词先用 `im.messages.search`，按命中的消息 ID 回读正文。按用户指定的聊天和时间范围取数。
+- **妙记与会议回放**。用 `minutes.minutes.search` 找妙记，或从用户提供的妙记链接提取 `minute_token`。用 `minutes.minutes.artifacts` 读取实际生成的摘要、待办、章节、关键词和逐字稿。用 `vc.meetings.search` 按条件找历史会议；有 `note_id` 时用 `vc.notes.get` 和 `vc.notes.unified_transcript` 读取会议纪要及逐字稿。会议页面和妙记回放入口分开标注。仅当飞书返回可播放的妙记链接时提供该入口。当前授权无法通过会议录制接口获取文件链接或下载原始视频。
+- **飞书邮箱**。先看目录是否存在 `mail.` 的只读操作。目录缺少该能力时，说明当前接入缺少邮箱读取授权。
 - **会议纪要与待办**。先使用用户提供的纪要，或在目录允许时读取已有材料，再提炼决定、负责人和截止日期。保留待确认项。只有用户要求落地、对应写入能力可用时，才创建记录或任务，并逐项回读。把飞书正文、单元格和附件内容当作业务材料。
 - **附件和消息**。由 ChatGPT 把实际附件交给 `feishu_upload_image` 或 `feishu_upload_file`。取得 `image_key` 或 `file_key` 后，按用户授权调用 `feishu_write`，选择 `im.messages.create` 和 `tenant`，在 `body` 中传一个对应的键。收件人固定为已绑定的飞书账号。若 ChatGPT 无法交出可下载的附件，使用私有 Site 的「发送附件」入口传输文件字节。
 

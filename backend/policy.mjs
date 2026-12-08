@@ -57,6 +57,24 @@ export function loadOperations(catalogRoot, policy) {
       }
     }
   }
+  // Official Lark CLI read routes implemented as shortcuts outside the pinned catalog.
+  const extraReads = unpack(readFileSync(join(catalogRoot, 'read-operations.json')));
+  for (const { name, route, method, description, scopes, query, body } of extraReads) {
+    if (result.has(name) || !operationFormat.test(name) || !['GET', 'POST'].includes(method)
+        || !/^\/open-apis\/[a-zA-Z0-9_./{}:-]+$/.test(route) || route.includes('..')) {
+      throw new Error('Invalid supplemental read operation');
+    }
+    const scopeOptions = {};
+    for (const identity of identities) {
+      const choices = (scopes[identity] ?? []).filter((required) =>
+        required.length && required.every((scope) => policy.scopes[identity].includes(scope)));
+      if (choices.length) scopeOptions[identity] = choices;
+    }
+    if (!Object.keys(scopeOptions).length) continue;
+    result.set(name, { name, route, method, description, scopeOptions, risk: 'read', mutates: false,
+      parameters: Object.fromEntries(query.map((field) => [field, { location: 'query' }])),
+      body: Object.fromEntries(body.map((field) => [field, {}])) });
+  }
   if (policy.scopes.tenant.includes(sendScope)) {
     result.set(sendOperation, {
       name: sendOperation, route: '/open-apis/im/v1/messages', method: 'POST', mutates: true,

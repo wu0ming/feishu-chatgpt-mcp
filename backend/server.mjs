@@ -87,6 +87,16 @@ function listOperations(args) {
   })), nextOffset: offset + 15 < matching.length ? offset + 15 : null };
 }
 
+function cliFailure(error) {
+  let problem;
+  try { problem = JSON.parse(error.stderr).error; } catch { /* No structured diagnostic. */ }
+  const category = ['api', 'validation', 'authentication', 'authorization', 'policy', 'network'].includes(problem?.type)
+    ? problem.type : undefined;
+  const code = Number.isSafeInteger(problem?.code) && problem.code > 0 ? problem.code : undefined;
+  const detail = [category, code].filter(Boolean).join(', ');
+  return new Error(detail ? `Feishu CLI request failed (${detail})` : 'Feishu CLI request failed');
+}
+
 async function callTool(name, args) {
   if (name === 'feishu_list_operations') return listOperations(args);
   const uploadKind = uploadTools.get(name);
@@ -126,7 +136,7 @@ async function callTool(name, args) {
       LARKSUITE_CLI_BRAND: 'feishu', LARKSUITE_CLI_APP_ID: appId,
       LARKSUITE_CLI_STRICT_MODE: args.identity === 'tenant' ? 'bot' : 'user',
       [variable]: credential.token },
-  }).catch(() => { throw new Error('Feishu CLI request failed'); });
+  }).catch((error) => { throw cliFailure(error); });
   if (Buffer.byteLength(stdout) > 250_000) throw new Error('Result exceeds the permitted response size');
   return JSON.parse(stdout);
 }

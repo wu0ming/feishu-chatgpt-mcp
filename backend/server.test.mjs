@@ -35,6 +35,24 @@ test('original permissions and identity boundaries', () => {
   assert.deepEqual(invocation.slice(0, 6), ['api', 'GET', '/open-apis/im/v1/chats/oc_fixture', '--as', 'user', '--format']);
 });
 
+test('personal history, meeting notes and Minutes reads stay within the original grants', () => {
+  const grants = new Set(policy.scopes.user);
+  const search = checkOperation(operations, 'im.messages.search', 'user', false, grants);
+  assert.deepEqual(compileInvocation(search, 'user', { body: { query: 'fixture' } }).slice(0, 5),
+    ['api', 'POST', '/open-apis/im/v1/messages/search', '--as', 'user']);
+  assert.throws(() => checkOperation(operations, search.name, 'tenant', false, new Set(policy.scopes.tenant)));
+  assert.throws(() => checkOperation(operations, search.name, 'user', true, grants));
+  assert.throws(() => checkOperation(operations, 'im.messages.list', 'user', false, new Set(['im:message:readonly'])));
+  const history = checkOperation(operations, 'im.messages.list', 'user', false, grants);
+  const selection = { container_id_type: 'thread', container_id: 'omt_fixture', page_size: 1 };
+  assert.equal(compileInvocation(history, 'user', { query: selection }).at(-3), JSON.stringify(selection));
+  for (const name of ['minutes.minutes.search', 'minutes.minutes.artifacts', 'vc.meetings.search',
+    'vc.notes.get', 'vc.notes.unified_transcript']) {
+    assert.equal(checkOperation(operations, name, 'user', false, grants).risk, 'read');
+  }
+  assert.ok(![...operations.keys()].some((name) => name.startsWith('mail.') || name === 'vc.meetings.recording'));
+});
+
 test('HTTP authentication and early permission rejection', async (t) => {
   const socket = createServer().listen(0, '127.0.0.1');
   await once(socket, 'listening');
