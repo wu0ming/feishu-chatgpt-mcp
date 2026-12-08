@@ -4,6 +4,13 @@
 
 本项目连接中国版飞书，使用一个飞书自建应用和一个仅所有者可访问的 ChatGPT Site。部署需要能发布私有 MCP 的 ChatGPT Sites 账号，以及已启用结算的 Google Cloud 项目。
 
+## 架构图
+
+![飞书 MCP 云端架构图，展示从 ChatGPT 到飞书的调用链、身份授权和按需启动](docs/feishu-mcp-architecture.png)
+
+<details>
+<summary>查看 Mermaid 架构图</summary>
+
 ```mermaid
 flowchart LR
   A["手机 / 电脑 ChatGPT"] --> B["私有 Sites MCP"]
@@ -12,6 +19,8 @@ flowchart LR
   C --> E["Firestore 加密授权"]
   C --> F["Secret Manager"]
 ```
+
+</details>
 
 ## 项目结构
 
