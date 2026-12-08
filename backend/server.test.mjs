@@ -95,6 +95,16 @@ test('real attachment bytes reach Feishu multipart and image messages use only t
       assert.equal(options.redirect, 'error');
       return new Response(png);
     });
+  const blob = new URL('https://fixtureaccount.blob.core.windows.net/fixture/image.webp');
+  const sas = { sp: 'r', sr: 'b', sv: '2025-01-05', se: '2030-01-01T00:00:00Z', sig: `${'a'.repeat(43)}=` };
+  blob.search = new URLSearchParams(sas).toString();
+  const signed = await readChatGPTAttachment({ download_url: blob.href, file_id: 'file-fixture' }, 'image', (url, options) => {
+    assert.equal(url.href, blob.href);
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.headers, undefined);
+    return new Response(png);
+  });
+  assert.deepEqual(signed.bytes, png);
   for (const [file, reason] of [
     [undefined, 'missing_file'], ['file-private-fixture', 'reference_only'],
     [{ file_id: 'file-private-fixture' }, 'missing_download_url'],
@@ -104,6 +114,10 @@ test('real attachment bytes reach Feishu multipart and image messages use only t
     [{ download_url: 'file:/mnt/data/private-path', file_id: 'file-private-fixture' }, 'file_scheme'],
     [{ download_url: 'https://files.oaiusercontent.com/private-path#hidden', file_id: 'file-private-fixture' }, 'unsupported_download_url_options'],
     [{ download_url: 'https://files.oaiusercontent.com.example.com/private-path', file_id: 'file-private-fixture' }, 'untrusted_download_host'],
+    [{ download_url: `${blob.origin}/fixture/private-path`, file_id: 'file-private-fixture' }, 'invalid_blob_read_signature'],
+    [{ download_url: `${blob.href}&sp=rw`, file_id: 'file-private-fixture' }, 'invalid_blob_read_signature'],
+    [{ download_url: `${blob.origin}/fixture/private-path?${new URLSearchParams({ ...sas, sr: 'c' })}`, file_id: 'file-private-fixture' }, 'invalid_blob_read_signature'],
+    [{ download_url: blob.href.replace('windows.net', 'windows.net.example.org'), file_id: 'file-private-fixture' }, 'untrusted_download_host'],
   ]) {
     await assert.rejects(readChatGPTAttachment(file, 'image', () => assert.fail('invalid attachment was fetched')), (error) => {
       assert.equal(error.upstream.input_reason, reason);

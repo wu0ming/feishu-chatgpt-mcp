@@ -115,7 +115,15 @@ export async function readChatGPTAttachment(file, kind, request = fetch) {
   if (url.username || url.password || url.port || url.hash) {
     throw failInput('unsupported_download_url_options', 'The attachment URL contains unsupported options. Select the file in the private Site.');
   }
-  if (!/^([a-z0-9-]+\.)+oaiusercontent\.com$/.test(url.hostname)) {
+  if (/^[a-z0-9]{3,24}\.blob\.core\.windows\.net$/.test(url.hostname)) {
+    // Azure validates the signature. Restrict the request to one signed blob with read-only permissions.
+    const sasParam = (name) => url.searchParams.getAll(name).length === 1 ? url.searchParams.get(name) : null;
+    if (!/^\/[^/]+\/.+/.test(url.pathname) || sasParam('sp') !== 'r' || sasParam('sr') !== 'b'
+        || !/^\d{4}-\d{2}-\d{2}$/.test(sasParam('sv') ?? '') || !/^[A-Za-z0-9+/]{43}=$/.test(sasParam('sig') ?? '')
+        || !Number.isFinite(Date.parse(sasParam('se')))) {
+      throw failInput('invalid_blob_read_signature', 'The Azure attachment URL did not include a read-only signature for a single file. Select the file in the private Site.');
+    }
+  } else if (!/^([a-z0-9-]+\.)+oaiusercontent\.com$/.test(url.hostname)) {
     const knownOrigins = ['chatgpt.com', 'openai.com', 'oaistatic.com', 'chatgptusercontent.com',
       'blob.core.windows.net', 'amazonaws.com', 'googleusercontent.com', 'cloudfront.net'];
     const origin_family = knownOrigins.find((suffix) => url.hostname === suffix || url.hostname.endsWith(`.${suffix}`)) ?? 'other';
