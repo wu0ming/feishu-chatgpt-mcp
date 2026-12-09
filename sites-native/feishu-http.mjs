@@ -1,4 +1,7 @@
 import { invocationParts } from '../backend/invocation.mjs';
+import { chatAttachments } from './chat-attachments.mjs';
+
+const messageReads = new Set(['im.messages.list', 'im.messages.get', 'im.messages.mget']);
 
 export class RequestFailure extends Error {
   constructor(message, status = 400, providerCode) {
@@ -56,5 +59,6 @@ export async function invoke(operation, args, token, request = fetch) {
   }
   const data = payload?.data ?? (payload && typeof payload === 'object' && !Array.isArray(payload)
     ? Object.fromEntries(Object.entries(payload).filter(([key]) => key !== 'code' && key !== 'msg')) : payload);
+  if (messageReads.has(operation.name) && Array.isArray(data?.items)) data.attachments = chatAttachments(data.items);
   return { ok: true, identity: args.identity === 'tenant' ? 'bot' : 'user', data };
 }

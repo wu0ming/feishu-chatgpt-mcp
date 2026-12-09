@@ -1,5 +1,15 @@
 [
   {
+    "name": "im.messages.resources.download",
+    "method": "GET",
+    "route": "/open-apis/im/v1/messages/{message_id}/resources/{file_key}",
+    "description": "Download one original chat attachment by its message_id and file_key (use image_key as file_key for images). Set query.type to image for images or file for files, audio, and video. Read the chat history or message first for attachment references. Optional body.file_name sets the download name.",
+    "scopes": {"user": [["im:message:readonly"]], "tenant": [["im:message:readonly"]]},
+    "query": ["type"],
+    "body": ["file_name"],
+    "download": true
+  },
+  {
     "name": "drive.files.download",
     "method": "GET",
     "route": "/open-apis/drive/v1/files/{file_token}/download",

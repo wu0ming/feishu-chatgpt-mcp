@@ -49,6 +49,12 @@
 2. 调用 `im.messages.list`，设置 `query.container_id_type` 为 `chat`、`query.container_id` 为该 `chat_id`，用 Unix 秒传 `start_time` 和 `end_time`。读取话题回复时用 `thread` 和实际 `thread_id`。继续拉取时沿用原筛选条件与返回的分页标记。
 3. 用户给出关键词时，先调用 `im.messages.search`，把关键词放在 `body.query`。需要命中消息正文时，用 `im.messages.get` 或 `im.messages.mget` 回读并按上下文整理。
 
+### 下载聊天附件
+
+1. 确定聊天或话题及时间范围，用 `im.messages.list` 分页读取，直到 `has_more` 为 `false`。按公开接口返回的 `thread_id` 分页读取需要纳入的回复。发现合并转发时用 `im.messages.get` 读取子消息，以返回的子消息标识为准。
+2. 从每页的 `data.attachments` 收集图片、普通文件、语音、视频、视频封面和富文本内嵌资源。以 `message_id`、`file_key` 和 `type` 去重。若返回文件夹，调用 `im.files.folder`，传 `path.file_key`、`query.srctype="message"`、`query.srcid=message_id` 和 `query.recursive=true`。从返回树中取实际文件项的 `file_key` 和名称，沿用原消息 ID。发现目录结果不完整时按子目录继续列出。
+3. 用 `feishu_read` 执行 `im.messages.resources.download`，传 `path.message_id` 和 `path.file_key`，图片的 `image_key` 也填入 `path.file_key`。`query.type` 传 `image` 或 `file`。文件名已知时可传 `body.file_name`。用返回的私有短时链接下载文件字节，过期时重新获取链接。单件失败时继续其余文件，报告飞书错误和未完成项。飞书消息资源接口支持单件 100 MB 以内的资源，表情包不支持下载。
+
 ## 查找妙记、会议纪要和回放
 
 1. 默认以 `user` 身份用 `minutes.minutes.search` 按标题或时间范围查找妙记。已知妙记链接时，从 `/minutes/` 后的路径段取 `minute_token`，去掉链接查询参数。用 `minutes.minutes.artifacts` 读取飞书生成的产物，说明哪些字段实际返回。

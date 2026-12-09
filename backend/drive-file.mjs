@@ -3,6 +3,10 @@ export const downloadTicketMs = 8 * 60_000;
 
 export function downloadUrl(route, query) {
   const url = new URL(route, 'https://open.feishu.cn');
+  if (route.startsWith('/open-apis/im/v1/messages/')) {
+    if (query?.type !== 'image' && query?.type !== 'file') throw new Error('Invalid message resource type: use image or file');
+    url.searchParams.set('type', query.type);
+  }
   if (query?.version !== undefined) {
     if (typeof query.version !== 'string' || !/^\d{1,19}$/.test(query.version)) throw new Error('Invalid file version');
     url.searchParams.set('version', query.version);

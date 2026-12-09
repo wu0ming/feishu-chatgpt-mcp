@@ -162,3 +162,66 @@ test('Drive links preserve downloaded bytes, expire, and stay bound to the Site 
   const expired = await cipher.seal({ expires: Date.now() - 10 }, 'feishu-download:owner');
   assert.equal((await worker.fetch(post('owner', expired), env)).status, 410);
 });
+
+test('chat reads enumerate attachments and download original bytes with the existing user grant', async (t) => {
+  const origin = 'https://private.example';
+  const secret = '02'.repeat(32);
+  const cipher = encryptedRecords(secret);
+  const data = await cipher.seal({ grants: { 1: { token: 'user-fixture', expires: Date.now() + 600_000,
+    scopes: ['im:message:readonly', 'im:message.group_msg:get_as_user', 'im:message.p2p_msg:get_as_user'],
+  } }, pending: {} }, 'feishu-oauth:owner');
+  const env = { FEISHU_APP_ID: 'cli_fixture', FEISHU_APP_SECRET: 'test-only', TOKEN_ENCRYPTION_KEY: secret,
+    DB: { prepare: () => ({ bind: () => ({ first: () => data }) }), batch: async () => {} } };
+  const message = (id, type, content) => ({ message_id: 'om_' + id, msg_type: type,
+    body: { content: JSON.stringify(content) } });
+  const messages = [message('image', 'image', { image_key: 'img_fixture' }),
+    message('file', 'file', { file_key: 'file_fixture', file_name: 'Report.pdf' }),
+    message('audio', 'audio', { file_key: 'file_audio' }),
+    message('video', 'media', { file_key: 'file_video', image_key: 'img_cover' }),
+    message('post', 'post', { content: [[{ tag: 'img', image_key: 'img_post' }, { tag: 'img', image_key: 'img_post' },
+      { tag: 'media', file_key: 'file_post' }, { tag: 'file', file_key: 'file_folder', is_folder: true },
+      { tag: 'md', text: '![fixture](img_md)' }]] }),
+    message('card', 'interactive', { elements: [{ tag: 'img', img_key: 'img_card' }] }),
+    message('sticker', 'sticker', { file_key: 'file_sticker' })];
+  const bytes = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a);
+  const upstream = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(options.headers.Authorization, 'Bearer user-fixture');
+    if (url.pathname === '/open-apis/im/v1/messages') {
+      return Response.json({ code: 0, data: { items: messages, has_more: true, page_token: 'next' } });
+    }
+    assert.equal(url.href, 'https://open.feishu.cn/open-apis/im/v1/messages/om_image/resources/img_fixture?type=image');
+    return new Response(bytes, { headers: { 'Content-Type': 'image/png',
+      'Content-Disposition': 'attachment; filename="original.png"' } });
+  });
+  const call = async (operation, args) => {
+    const response = await worker.fetch(new Request(origin + '/mcp', { method: 'POST',
+      headers: { 'oai-authenticated-user-id': 'owner' }, body: JSON.stringify({ jsonrpc: '2.0', id: 8,
+        method: 'tools/call', params: { name: 'feishu_read', arguments: { operation, identity: 'user', ...args } } }),
+    }), env);
+    return (await response.json()).result;
+  };
+  const history = await call('im.messages.list', { query: { container_id_type: 'chat', container_id: 'oc_fixture' } });
+  const result = JSON.parse(history.content[0].text).data;
+  assert.deepEqual(result.items, messages);
+  assert.equal(result.page_token, 'next');
+  assert.deepEqual(result.attachments.map(({ file_key, type }) => [file_key, type]), [
+    ['img_fixture', 'image'], ['file_fixture', 'file'], ['file_audio', 'file'], ['img_cover', 'image'],
+    ['file_video', 'file'], ['img_post', 'image'], ['file_post', 'file'], ['file_folder', 'folder'],
+    ['img_md', 'image'], ['img_card', 'image'],
+  ]);
+
+  const { message_id, file_key, type } = result.attachments[0];
+  const path = { message_id, file_key };
+  assert.equal((await call('im.messages.resources.download', { path, query: { type: 'video' } })).isError, true);
+  const download = await call('im.messages.resources.download', { path, query: { type } });
+  const link = new URL(JSON.parse(download.content[0].text).download_url);
+  const ticket = new URLSearchParams(link.hash.slice(1)).get('download');
+  assert.equal(upstream.mock.callCount(), 1);
+  const post = (viewer) => new Request(origin + '/api/drive-download', { method: 'POST',
+    headers: { origin, 'oai-authenticated-user-id': viewer }, body: new URLSearchParams({ ticket }) });
+  assert.equal((await worker.fetch(post('other'), env)).status, 400);
+  const actual = await worker.fetch(post('owner'), env);
+  assert.equal(actual.status, 200);
+  assert.match(actual.headers.get('content-disposition'), /original\.png/);
+  assert.deepEqual(new Uint8Array(await actual.arrayBuffer()), bytes);
+});
