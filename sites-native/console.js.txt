@@ -4,7 +4,7 @@ const show = (id, value) => { byId(id).textContent = value; };
 async function api(path, options) {
   const response = await fetch(path, options);
   const data = await response.json();
-  if (!response.ok) throw new Error(data.message ?? '请求失败');
+  if (!response.ok) throw Object.assign(new Error(data.message ?? '请求失败'), { providerCode: data.provider_code });
   return data;
 }
 
@@ -13,6 +13,8 @@ async function checkStatus() {
     const { tenant, user } = await api('/api/status');
     show('tenant', tenant.ready ? `已连接 · ${tenant.scopes} 项权限` : tenant.reason ?? '未连接');
     show('user', user.ready ? `已授权 · ${user.scopes} / ${user.expected} 项权限` : user.reason ?? '等待授权');
+    show('batch-status', (user.batches ?? []).map(({ batch, status, missing }) =>
+      `第 ${batch} 批：${status === 'authorized' ? (missing ? `缺 ${missing} 项` : '已保存') : '未保存'}`).join('，'));
   } catch (error) {
     show('tenant', error.message);
     show('user', '等待检查');
@@ -54,14 +56,62 @@ byId('upload').onsubmit = async (event) => {
   button.disabled = true;
   show('upload-result', '正在上传…');
   try {
-    const result = await api('/api/upload/' + kind, {
-      method: 'POST', headers: { 'Content-Type': file.type || 'application/octet-stream',
-        'X-File-Name': encodeURIComponent(file.name) }, body: file,
-    });
+    const result = await upload(file, kind);
     show('upload-result', Object.values(result)[0]);
   } catch (error) { show('upload-result', error.message); }
   finally { button.disabled = false; }
 };
+
+function upload(file, kind) {
+  return api('/api/upload/' + kind, {
+    method: 'POST', headers: { 'Content-Type': file.type || 'application/octet-stream',
+      'X-File-Name': encodeURIComponent(file.name) }, body: file,
+    signal: AbortSignal.timeout(120_000),
+  });
+}
+
+const verificationNames = {
+  tasks: '任务列表', chats: '会话列表', messages: '聊天记录', user_send_grant: '以用户身份发送的双权限',
+  docx_create: '创建文档', docx_write_read: '写入并回读文本', drive_markdown: 'Markdown 下载并回读',
+  image: '合成 PNG 上传', large: '29 MB 聊天文件上传',
+};
+function report(check) {
+  const item = document.createElement('li');
+  const outcome = check.ok ? '通过' + (Number.isInteger(check.count) ? `（${check.count} 条）` : '')
+    : `失败（${check.message ?? '未知错误'}${check.provider_code ? `，飞书错误码 ${check.provider_code}` : ''}）`;
+  item.textContent = (verificationNames[check.name] ?? check.name) + ' · ' + outcome;
+  byId('verify-results').append(item);
+}
+
+for (const mode of ['read', 'document', 'upload']) {
+  const button = byId('verify-' + mode);
+  button.onclick = async () => {
+    button.disabled = true;
+    const label = button.textContent;
+    button.textContent = '正在验证…';
+    try {
+      if (mode === 'upload') {
+        const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAaXMNWQAAAAASUVORK5CYII='),
+          (byte) => byte.charCodeAt(0));
+        const checks = [
+          ['image', () => upload(new File([png], 'sites-mcp-test.png', { type: 'image/png' }), 'image')],
+          ['large', () => api('/api/verify/file', { method: 'POST', signal: AbortSignal.timeout(110_000) })],
+        ];
+        for (const [name, run] of checks) {
+          try {
+            await run();
+            report({ name, ok: true });
+          } catch (error) { report({ name, ok: false, message: error.message, provider_code: error.providerCode }); }
+        }
+      } else {
+        const data = await api('/api/verify/' + mode, { method: 'POST' });
+        for (const check of data.checks) report(check);
+        if (data.document_id) show('verify-document-id', '本次测试文档 ID ' + data.document_id);
+      }
+    } catch (error) { report({ name: mode, ok: false, message: error.message }); }
+    finally { button.disabled = false; button.textContent = label; }
+  };
+}
 
 const ticket = new URLSearchParams(location.hash.slice(1)).get('download');
 if (ticket) {

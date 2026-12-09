@@ -244,17 +244,20 @@ export function userMessagePayload({ path = {}, query = {}, body }) {
   return { recipientType, requestBody, uuid };
 }
 
-export function imageMessages(credentials, request = fetch) {
+export function imageMessages(credentials, request = fetch, { fileTimeoutMs = 20_000 } = {}) {
   async function feishu(path, token, body, mime, stage, includeProviderMessage = true) {
     const headers = { Authorization: `Bearer ${token}` };
     if (mime) headers['Content-Type'] = mime;
     let response;
+    const signal = AbortSignal.timeout(path === '/files' ? fileTimeoutMs : 20_000);
     try {
       response = await request(endpoint + path, {
-        method: 'POST', headers, body, redirect: 'manual', signal: AbortSignal.timeout(20_000),
+        method: 'POST', headers, body, redirect: 'manual', signal,
       });
     } catch (error) {
-      throw new ImageMessageError(error?.name === 'TimeoutError' ? 504 : 502, 'Could not reach the Feishu API', stage);
+      const elapsed = signal.aborted || error?.name === 'TimeoutError';
+      throw new ImageMessageError(elapsed ? 504 : 502,
+        elapsed ? 'Feishu did not respond before the request deadline' : 'Could not reach the Feishu API', stage);
     }
     const result = await response.json().catch(() => null);
     if (response.ok && result?.code === 0) return result.data;

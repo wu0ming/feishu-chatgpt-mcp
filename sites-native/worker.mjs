@@ -5,6 +5,7 @@ import { ImageMessageError, imageMessages, messageResource, readChatGPTAttachmen
 import { initResult, rpcResult, tools } from '../backend/protocol.mjs';
 import { d1Grants, encryptedRecords } from './d1-auth.mjs';
 import { apiRequest, invoke, readText, RequestFailure } from './feishu-http.mjs';
+import { largeFileFixture, verifyReads, verifyDocument } from './verify.mjs';
 import { downloadUrl, fileDisposition, downloadTicketMs, downloadTicketPattern } from '../backend/drive-file.mjs';
 import consoleHtml from './console.html';
 import consoleCss from './console.css';
@@ -30,11 +31,11 @@ function openSession(env, viewer) {
   return { credentials, cipher, ticketContext: 'feishu-download:' + viewer };
 }
 
-async function upload(credentials, kind, read) {
+async function upload(credentials, kind, read, fileTimeoutMs = 50_000) {
   if (!policy.scopes.tenant.includes(uploadScope)) throw new RequestFailure('Upload is outside the permission allowlist', 403);
   if (uploadInProgress) throw new RequestFailure('An upload is in progress. Retry shortly', 429);
   uploadInProgress = true;
-  try { return await imageMessages(credentials).upload(await read(), kind); }
+  try { return await imageMessages(credentials, fetch, { fileTimeoutMs }).upload(await read(), kind); }
   finally { uploadInProgress = false; }
 }
 
@@ -194,6 +195,29 @@ export default {
         throw new RequestFailure('Use the private Site console', 403);
       }
       if (pathname === '/api/drive-download') return await download(request, env, viewer);
+      if (pathname === '/api/verify/file') {
+        const { credentials } = openSession(env, viewer);
+        return json(await upload(credentials, 'file', () => readUpload(
+          largeFileFixture(), 29_000_000, 'file', 'sites-mcp-test-29mb.txt', 'text/plain',
+        ), 90_000));
+      }
+      if (pathname === '/api/verify/read' || pathname === '/api/verify/document') {
+        const call = (name, args) => callTool(name, args, env, viewer, request);
+        if (pathname.endsWith('/read')) {
+          const checkUserSend = async () => {
+            const { credentials } = openSession(env, viewer);
+            const scopes = operations.get(sendOperation)?.scopeOptions.user;
+            if (!scopes) throw new RequestFailure('User message sending is not in the catalog', 403);
+            const grant = await credentials.get('user', scopes);
+            checkOperation(operations, sendOperation, 'user', true, grant.scopes);
+          };
+          return json(await verifyReads(call, checkUserSend, problem));
+        }
+        const fetchDownload = (ticket) => download(new Request(request.url, {
+          method: 'POST', body: new URLSearchParams({ ticket }), signal: request.signal,
+        }), env, viewer);
+        return json(await verifyDocument(call, fetchDownload, problem));
+      }
       const auth = /^\/api\/oauth\/(start|complete|refresh)\/(\d+)$/.exec(pathname);
       if (auth && batches[Number(auth[2]) - 1]) {
         return json(await openSession(env, viewer).credentials[auth[1]](Number(auth[2])));
@@ -203,7 +227,7 @@ export default {
         return json(await upload(openSession(env, viewer).credentials, kind, () => readUpload(
           request.body, request.headers.get('content-length'), kind,
           decodeURIComponent(request.headers.get('x-file-name') ?? ''), request.headers.get('content-type'),
-        )));
+        ), 90_000));
       }
       return json({ message: 'Not found' }, 404);
     } catch (error) {

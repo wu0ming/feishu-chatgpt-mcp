@@ -69,6 +69,11 @@ test('built Worker supports discover and blocks unsigned and cross-origin tool c
   assert.equal((await worker.fetch(request('tools/call', requestList), {})).status, 401);
   const list = await (await worker.fetch(request('tools/call', requestList, { 'oai-authenticated-user-id': 'owner' }), {})).json();
   assert.ok(JSON.parse(list.result.content[0].text).operations.some((op) => op.name === 'im.messages.list'));
+  requestList.arguments = { prefix: 'im.messages.', keyword: 'send', identity: 'user' };
+  const search = await (await worker.fetch(request('tools/call', requestList, { 'oai-authenticated-user-id': 'owner' }), {})).json();
+  const send = JSON.parse(search.result.content[0].text).operations.find((op) => op.name === 'im.messages.create');
+  assert.equal(send.method, 'POST');
+  assert.ok(send.body.includes('receive_id'));
   const foreign = new Request('https://private.example/api/oauth/start/1', {
     method: 'POST', headers: { origin: 'https://foreign.example', 'oai-authenticated-user-id': 'owner' },
   });
