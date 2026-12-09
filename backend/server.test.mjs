@@ -53,6 +53,26 @@ test('personal history, meeting notes and Minutes reads stay within the original
   assert.ok(![...operations.keys()].some((name) => name.startsWith('mail.') || name === 'vc.meetings.recording'));
 });
 
+test('online document reads and writes use fixed routes, scopes and selected ranges', () => {
+  const grants = new Set(policy.scopes.user);
+  const range = { spreadsheet_token: 'sheet_fixture', range: 'tab1!A1:B4' };
+  const read = checkOperation(operations, 'sheets.values.get', 'user', false, grants);
+  assert.equal(compileInvocation(read, 'user', { path: range })[2],
+    '/open-apis/sheets/v2/spreadsheets/sheet_fixture/values/tab1!A1%3AB4');
+  assert.throws(() => compileInvocation(read, 'user', { path: { ...range, range: 'tab1!A1/../x' } }));
+  assert.throws(() => checkOperation(operations, 'sheets.values.update', 'user', true,
+    new Set(['sheets:spreadsheet:readonly'])));
+  assert.throws(() => checkOperation(operations, 'sheets.values.update', 'user', false, grants));
+  assert.throws(() => checkOperation(operations, 'docx.blocks.batch_update', 'user', false, grants));
+  assert.throws(() => checkOperation(operations, 'docx.blocks.batch_update', 'user', true,
+    new Set(['docx:document:readonly'])));
+  assert.equal(checkOperation(operations, 'bitable.records.search', 'user', false, grants).method, 'POST');
+  assert.equal(checkOperation(operations, 'docx.blocks.convert', 'user', false, grants).method, 'POST');
+  assert.equal(checkOperation(operations, 'docx.blocks.children.delete', 'user', true, grants).risk, 'high-risk-write');
+  assert.equal(checkOperation(operations, 'wiki.nodes.update_title', 'user', true, grants).method, 'POST');
+  assert.deepEqual(planUserBatches(policy, operations).map((batch) => batch.length), [200, 101]);
+});
+
 test('HTTP authentication and early permission rejection', async (t) => {
   const socket = createServer().listen(0, '127.0.0.1');
   await once(socket, 'listening');

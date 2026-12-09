@@ -58,11 +58,14 @@ export function loadOperations(catalogRoot, policy) {
     }
   }
   // Official Lark CLI read routes implemented as shortcuts outside the pinned catalog.
-  const extraReads = unpack(readFileSync(join(catalogRoot, 'read-operations.json')));
-  for (const { name, route, method, description, scopes, query, body } of extraReads) {
-    if (result.has(name) || !operationFormat.test(name) || !['GET', 'POST'].includes(method)
+  const extraOperations = ['read-operations.json', 'document-operations.json']
+    .flatMap((file) => unpack(readFileSync(join(catalogRoot, file))));
+  for (const { name, route, method, description, scopes, query, body, risk = 'read' } of extraOperations) {
+    if (result.has(name) || !operationFormat.test(name) || !allowedMethods.has(method)
+        || !['read', 'write', 'high-risk-write'].includes(risk)
+        || (risk === 'read' && !['GET', 'POST'].includes(method))
         || !/^\/open-apis\/[a-zA-Z0-9_./{}:-]+$/.test(route) || route.includes('..')) {
-      throw new Error('Invalid supplemental read operation');
+      throw new Error('Invalid supplemental operation');
     }
     const scopeOptions = {};
     for (const identity of identities) {
@@ -71,7 +74,7 @@ export function loadOperations(catalogRoot, policy) {
       if (choices.length) scopeOptions[identity] = choices;
     }
     if (!Object.keys(scopeOptions).length) continue;
-    result.set(name, { name, route, method, description, scopeOptions, risk: 'read', mutates: false,
+    result.set(name, { name, route, method, description, scopeOptions, risk, mutates: risk !== 'read',
       parameters: Object.fromEntries(query.map((field) => [field, { location: 'query' }])),
       body: Object.fromEntries(body.map((field) => [field, {}])) });
   }
@@ -112,7 +115,9 @@ export function compileInvocation(operation, identity, input) {
   }
   const route = operation.route.replace(/\{([\w]+)\}/g, (_, name) => {
     const value = path[name];
-    if (typeof value !== 'string' || value.length > 256 || !/^[A-Za-z0-9_.:@-]+$/.test(value)
+    const format = operation.name === 'sheets.values.get' && name === 'range'
+      ? /^[A-Za-z0-9_-]+(?:![A-Za-z0-9:$]+)?$/ : /^[A-Za-z0-9_.:@-]+$/;
+    if (typeof value !== 'string' || value.length > 256 || !format.test(value)
         || value === '.' || value === '..') throw new Error(`Invalid path parameter: ${name}`);
     return encodeURIComponent(value);
   });

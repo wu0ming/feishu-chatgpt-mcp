@@ -1,6 +1,6 @@
 ---
 name: feishu-workflow
-description: 通过已连接的飞书 MCP 查询和处理任务、日历、文档和表格，读取个人聊天记录、妙记、会议纪要和逐字稿，查找会议回放入口，或向绑定账号发送附件。用于选择飞书身份、检查飞书邮箱等能力的授权、控制写入范围、分页和排查失败。Use for Feishu or Lark operations through the connected Feishu MCP.
+description: 通过已连接的飞书 MCP 查询和处理任务及日历，读取与编辑飞书文档、电子表格、多维表格、知识库内容和幻灯片，读取个人聊天记录、妙记、会议纪要和逐字稿，查找会议回放入口，或向绑定账号发送附件。用于选择飞书身份、检查飞书邮箱等能力的授权、控制写入范围、分页和排查失败。Use for Feishu or Lark operations through the connected Feishu MCP.
 ---
 
 # 飞书工作流
@@ -15,7 +15,7 @@ description: 通过已连接的飞书 MCP 查询和处理任务、日历、文�
 ## 按业务执行
 
 - **任务与日历**。先列出匹配项，再在需要时取详情、区分完成状态或核对时间。查看未完成任务使用当前目录支持的 `task.tasks.list`。新增、完成或更新前先检查目录是否真的有对应的写入操作。
-- **文档、普通电子表格和多维表格**。先识别资源类型，再读取对应文档、表或字段，核对行、记录和列的标识。普通电子表格使用 `sheets.` 目录。多维表格先查 `bitable.` 或 `base.`，目录没有对应能力时说明限制，只在用户接受时采用其他格式。
+- **在线文档**。优先用用户身份。普通电子表格先查 `sheets.sheets.list`，再按工作表 ID 与 A1 范围用 `sheets.values.get` 读取或按用户指定位置用 `sheets.values.update` 修改。飞书文档先读 `docx.blocks.list` 定位块，用 `docx.blocks.batch_update` 局部修改。多维表格先查 `bitable.tables.list` 和 `bitable.fields.list`，再按记录 ID 与实际字段读写。知识库链接先用 `wiki.spaces.get_node` 取得 `obj_type` 和 `obj_token`，再选择底层接口。幻灯片用 `slides.xml_presentation.` 操作，思维笔记按目录使用 `mindnotes.nodes.`。编辑前确认对象与范围，写后回读。
 - **个人聊天记录**。使用 `user` 身份。按会话定位用 `im.chats.list` 或 `im.chats.search`，然后用 `im.messages.list` 读取时间范围内的私聊、群聊或话题回复。按消息关键词先用 `im.messages.search`，按命中的消息 ID 回读正文。按用户指定的聊天和时间范围取数。
 - **妙记与会议回放**。用 `minutes.minutes.search` 找妙记，或从用户提供的妙记链接提取 `minute_token`。用 `minutes.minutes.artifacts` 读取实际生成的摘要、待办、章节、关键词和逐字稿。用 `vc.meetings.search` 按条件找历史会议；有 `note_id` 时用 `vc.notes.get` 和 `vc.notes.unified_transcript` 读取会议纪要及逐字稿。会议页面和妙记回放入口分开标注。仅当飞书返回可播放的妙记链接时提供该入口。当前授权无法通过会议录制接口获取文件链接或下载原始视频。
 - **飞书邮箱**。先看目录是否存在 `mail.` 的只读操作。目录缺少该能力时，说明当前接入缺少邮箱读取授权。

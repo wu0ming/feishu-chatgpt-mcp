@@ -1,0 +1,362 @@
+[
+  {
+    "name": "sheets.sheets.list",
+    "method": "GET",
+    "route": "/open-apis/sheets/v3/spreadsheets/{spreadsheet_token}/sheets/query",
+    "description": "List worksheet IDs, titles and grid dimensions for a spreadsheet.",
+    "scopes": {"tenant": [["sheets:spreadsheet:readonly"], ["sheets:spreadsheet"]], "user": [["sheets:spreadsheet:readonly"], ["sheets:spreadsheet"]]},
+    "query": [],
+    "body": [],
+    "risk": "read"
+  },
+  {
+    "name": "sheets.sheets.get",
+    "method": "GET",
+    "route": "/open-apis/sheets/v3/spreadsheets/{spreadsheet_token}/sheets/{sheet_id}",
+    "description": "Get worksheet properties and grid dimensions.",
+    "scopes": {"tenant": [["sheets:spreadsheet:readonly"], ["sheets:spreadsheet"]], "user": [["sheets:spreadsheet:readonly"], ["sheets:spreadsheet"]]},
+    "query": [],
+    "body": [],
+    "risk": "read"
+  },
+  {
+    "name": "sheets.values.get",
+    "method": "GET",
+    "route": "/open-apis/sheets/v2/spreadsheets/{spreadsheet_token}/values/{range}",
+    "description": "Read a bounded range using path.range sheet_id!A1:B10. Optional valueRenderOption=Formula reads formulas.",
+    "scopes": {"user": [["sheets:spreadsheet:readonly"], ["sheets:spreadsheet"]], "tenant": [["sheets:spreadsheet:readonly"], ["sheets:spreadsheet"]]},
+    "query": ["valueRenderOption", "dateTimeRenderOption"],
+    "body": [],
+    "risk": "read"
+  },
+  {
+    "name": "sheets.values.batch_get",
+    "method": "GET",
+    "route": "/open-apis/sheets/v2/spreadsheets/{spreadsheet_token}/values_batch_get",
+    "description": "Read several ranges. Pass query.ranges as a comma-separated string of sheet_id!A1:B10 ranges.",
+    "scopes": {"user": [["sheets:spreadsheet:readonly"], ["sheets:spreadsheet"]], "tenant": [["sheets:spreadsheet:readonly"], ["sheets:spreadsheet"]]},
+    "query": ["ranges", "valueRenderOption", "dateTimeRenderOption"],
+    "body": [],
+    "risk": "read"
+  },
+  {
+    "name": "sheets.values.update",
+    "method": "PUT",
+    "route": "/open-apis/sheets/v2/spreadsheets/{spreadsheet_token}/values",
+    "description": "Write one rectangle. body.valueRange has range (sheet_id!A1:B2) and values (row arrays). Read that range before modifying and verify after.",
+    "scopes": {"user": [["sheets:spreadsheet"]], "tenant": [["sheets:spreadsheet"]]},
+    "query": [],
+    "body": ["valueRange"],
+    "risk": "write"
+  },
+  {
+    "name": "sheets.values.batch_update",
+    "method": "POST",
+    "route": "/open-apis/sheets/v2/spreadsheets/{spreadsheet_token}/values_batch_update",
+    "description": "Write multiple named rectangles using body.valueRanges, each with range and values.",
+    "scopes": {"user": [["sheets:spreadsheet"]], "tenant": [["sheets:spreadsheet"]]},
+    "query": [],
+    "body": ["valueRanges"],
+    "risk": "write"
+  },
+  {
+    "name": "sheets.values.append",
+    "method": "POST",
+    "route": "/open-apis/sheets/v2/spreadsheets/{spreadsheet_token}/values_append",
+    "description": "Append rows in body.valueRange; use insertDataOption INSERT_ROWS if rows should be inserted instead of overwritten.",
+    "scopes": {"user": [["sheets:spreadsheet"]], "tenant": [["sheets:spreadsheet"]]},
+    "query": ["insertDataOption"],
+    "body": ["valueRange"],
+    "risk": "write"
+  },
+  {
+    "name": "sheets.values.style",
+    "method": "PUT",
+    "route": "/open-apis/sheets/v2/spreadsheets/{spreadsheet_token}/style",
+    "description": "Format a selected range using body.appendStyle with range and style.",
+    "scopes": {"user": [["sheets:spreadsheet"]], "tenant": [["sheets:spreadsheet"]]},
+    "query": [],
+    "body": ["appendStyle"],
+    "risk": "write"
+  },
+  {
+    "name": "sheets.sheets.batch_update",
+    "method": "POST",
+    "route": "/open-apis/sheets/v2/spreadsheets/{spreadsheet_token}/sheets_batch_update",
+    "description": "Apply explicit addSheet, copySheet, updateSheet or deleteSheet requests in body.requests. Deletion requires the user's instruction.",
+    "scopes": {"user": [["sheets:spreadsheet"]], "tenant": [["sheets:spreadsheet"]]},
+    "query": [],
+    "body": ["requests"],
+    "risk": "high-risk-write"
+  },
+  {
+    "name": "docx.documents.create",
+    "method": "POST",
+    "route": "/open-apis/docx/v1/documents",
+    "description": "Create a new Feishu Docx document. Use folder_token only for an explicitly chosen writable folder.",
+    "scopes": {"user": [["docx:document:create"], ["docx:document"]], "tenant": [["docx:document:create"], ["docx:document"]]},
+    "query": [],
+    "body": ["title", "folder_token"],
+    "risk": "write"
+  },
+  {
+    "name": "docx.documents.get",
+    "method": "GET",
+    "route": "/open-apis/docx/v1/documents/{document_id}",
+    "description": "Get a Docx document title and current revision.",
+    "scopes": {"user": [["docx:document:readonly"], ["docx:document"]], "tenant": [["docx:document:readonly"], ["docx:document"]]},
+    "query": [],
+    "body": [],
+    "risk": "read"
+  },
+  {
+    "name": "docx.documents.raw_content",
+    "method": "GET",
+    "route": "/open-apis/docx/v1/documents/{document_id}/raw_content",
+    "description": "Read Docx plain-text content. Use paged blocks to read larger documents or verify rich edits.",
+    "scopes": {"user": [["docx:document:readonly"], ["docx:document"]], "tenant": [["docx:document:readonly"], ["docx:document"]]},
+    "query": ["lang"],
+    "body": [],
+    "risk": "read"
+  },
+  {
+    "name": "docx.blocks.list",
+    "method": "GET",
+    "route": "/open-apis/docx/v1/documents/{document_id}/blocks",
+    "description": "Page through document blocks with parent/child IDs, text runs and formatting.",
+    "scopes": {"user": [["docx:document:readonly"], ["docx:document"]], "tenant": [["docx:document:readonly"], ["docx:document"]]},
+    "query": ["page_size", "page_token", "document_revision_id", "user_id_type"],
+    "body": [],
+    "risk": "read"
+  },
+  {
+    "name": "docx.blocks.get",
+    "method": "GET",
+    "route": "/open-apis/docx/v1/documents/{document_id}/blocks/{block_id}",
+    "description": "Read the exact block before editing.",
+    "scopes": {"user": [["docx:document:readonly"], ["docx:document"]], "tenant": [["docx:document:readonly"], ["docx:document"]]},
+    "query": ["document_revision_id", "user_id_type"],
+    "body": [],
+    "risk": "read"
+  },
+  {
+    "name": "docx.blocks.children.list",
+    "method": "GET",
+    "route": "/open-apis/docx/v1/documents/{document_id}/blocks/{block_id}/children",
+    "description": "Page through children of a block. The document ID is the root block ID.",
+    "scopes": {"user": [["docx:document:readonly"], ["docx:document"]], "tenant": [["docx:document:readonly"], ["docx:document"]]},
+    "query": ["page_size", "page_token", "document_revision_id", "user_id_type"],
+    "body": [],
+    "risk": "read"
+  },
+  {
+    "name": "docx.blocks.children.create",
+    "method": "POST",
+    "route": "/open-apis/docx/v1/documents/{document_id}/blocks/{block_id}/children",
+    "description": "Insert blocks at an explicit index under the selected parent. Use the document revision and a stable client_token for a safe retry.",
+    "scopes": {"user": [["docx:document:write_only"], ["docx:document"]], "tenant": [["docx:document:write_only"], ["docx:document"]]},
+    "query": ["document_revision_id", "client_token", "user_id_type"],
+    "body": ["children", "index"],
+    "risk": "write"
+  },
+  {
+    "name": "docx.blocks.batch_update",
+    "method": "PATCH",
+    "route": "/open-apis/docx/v1/documents/{document_id}/blocks/batch_update",
+    "description": "Edit named blocks using body.requests with block_id and an update operation such as update_text_elements. Pass the revision you read.",
+    "scopes": {"user": [["docx:document:write_only"], ["docx:document"]], "tenant": [["docx:document:write_only"], ["docx:document"]]},
+    "query": ["document_revision_id", "client_token", "user_id_type"],
+    "body": ["requests"],
+    "risk": "write"
+  },
+  {
+    "name": "docx.blocks.children.delete",
+    "method": "DELETE",
+    "route": "/open-apis/docx/v1/documents/{document_id}/blocks/{block_id}/children/batch_delete",
+    "description": "Delete only explicitly requested child indexes using start_index inclusive and end_index exclusive. Read parent children and revision before deleting.",
+    "scopes": {"user": [["docx:document:write_only"], ["docx:document"]], "tenant": [["docx:document:write_only"], ["docx:document"]]},
+    "query": ["document_revision_id", "client_token", "user_id_type"],
+    "body": ["start_index", "end_index"],
+    "risk": "high-risk-write"
+  },
+  {
+    "name": "docx.blocks.convert",
+    "method": "POST",
+    "route": "/open-apis/docx/v1/documents/blocks/convert",
+    "description": "Convert Markdown or HTML to Docx blocks without modifying a document. Then insert returned blocks through an authorized write.",
+    "scopes": {"user": [["docx:document.block:convert"]], "tenant": [["docx:document.block:convert"]]},
+    "query": [],
+    "body": ["content_type", "content"],
+    "risk": "read"
+  },
+  {
+    "name": "docx.blocks.descendants.create",
+    "method": "POST",
+    "route": "/open-apis/docx/v1/documents/{document_id}/blocks/{block_id}/descendant",
+    "description": "Insert a converted block tree using children_id, descendants and the insertion index.",
+    "scopes": {"user": [["docx:document:write_only"], ["docx:document"]], "tenant": [["docx:document:write_only"], ["docx:document"]]},
+    "query": ["document_revision_id", "client_token", "user_id_type"],
+    "body": ["children_id", "descendants", "index"],
+    "risk": "write"
+  },
+  {
+    "name": "bitable.apps.create",
+    "method": "POST",
+    "route": "/open-apis/bitable/v1/apps",
+    "description": "Create a Base with name and optional folder_token and time_zone.",
+    "scopes": {"user": [["base:app:create"], ["bitable:app"]], "tenant": [["base:app:create"], ["bitable:app"]]},
+    "query": [],
+    "body": ["name", "folder_token", "time_zone"],
+    "risk": "write"
+  },
+  {
+    "name": "bitable.apps.get",
+    "method": "GET",
+    "route": "/open-apis/bitable/v1/apps/{app_token}",
+    "description": "Read Base metadata.",
+    "scopes": {"user": [["base:app:read"], ["bitable:app:readonly"], ["bitable:app"]], "tenant": [["base:app:read"], ["bitable:app:readonly"], ["bitable:app"]]},
+    "query": [],
+    "body": [],
+    "risk": "read"
+  },
+  {
+    "name": "bitable.tables.list",
+    "method": "GET",
+    "route": "/open-apis/bitable/v1/apps/{app_token}/tables",
+    "description": "List Base data tables and table IDs.",
+    "scopes": {"user": [["base:table:read"], ["bitable:app:readonly"], ["bitable:app"]], "tenant": [["base:table:read"], ["bitable:app:readonly"], ["bitable:app"]]},
+    "query": ["page_size", "page_token"],
+    "body": [],
+    "risk": "read"
+  },
+  {
+    "name": "bitable.tables.create",
+    "method": "POST",
+    "route": "/open-apis/bitable/v1/apps/{app_token}/tables",
+    "description": "Create a table using body.table with a name and optional field definitions.",
+    "scopes": {"user": [["base:table:create"], ["bitable:app"]], "tenant": [["base:table:create"], ["bitable:app"]]},
+    "query": [],
+    "body": ["table"],
+    "risk": "write"
+  },
+  {
+    "name": "bitable.tables.update",
+    "method": "PATCH",
+    "route": "/open-apis/bitable/v1/apps/{app_token}/tables/{table_id}",
+    "description": "Update a table name with body.name.",
+    "scopes": {"user": [["base:table:update"], ["bitable:app"]], "tenant": [["base:table:update"], ["bitable:app"]]},
+    "query": [],
+    "body": ["name"],
+    "risk": "write"
+  },
+  {
+    "name": "bitable.fields.list",
+    "method": "GET",
+    "route": "/open-apis/bitable/v1/apps/{app_token}/tables/{table_id}/fields",
+    "description": "Read field names, IDs and field types before changing records.",
+    "scopes": {"user": [["base:field:read"], ["bitable:app:readonly"], ["bitable:app"]], "tenant": [["base:field:read"], ["bitable:app:readonly"], ["bitable:app"]]},
+    "query": ["page_size", "page_token", "view_id", "text_field_as_array"],
+    "body": [],
+    "risk": "read"
+  },
+  {
+    "name": "bitable.fields.create",
+    "method": "POST",
+    "route": "/open-apis/bitable/v1/apps/{app_token}/tables/{table_id}/fields",
+    "description": "Add a field with a field name and provider field type.",
+    "scopes": {"user": [["base:field:create"], ["bitable:app"]], "tenant": [["base:field:create"], ["bitable:app"]]},
+    "query": ["client_token"],
+    "body": ["field_name", "type", "property", "description", "ui_type"],
+    "risk": "write"
+  },
+  {
+    "name": "bitable.fields.update",
+    "method": "PUT",
+    "route": "/open-apis/bitable/v1/apps/{app_token}/tables/{table_id}/fields/{field_id}",
+    "description": "Update one field using its existing schema. Type changes may transform stored values.",
+    "scopes": {"user": [["base:field:update"], ["bitable:app"]], "tenant": [["base:field:update"], ["bitable:app"]]},
+    "query": [],
+    "body": ["field_name", "type", "property", "description", "ui_type"],
+    "risk": "high-risk-write"
+  },
+  {
+    "name": "bitable.views.list",
+    "method": "GET",
+    "route": "/open-apis/bitable/v1/apps/{app_token}/tables/{table_id}/views",
+    "description": "List Base views and resolve a view_id.",
+    "scopes": {"user": [["base:view:read"], ["bitable:app:readonly"], ["bitable:app"]], "tenant": [["base:view:read"], ["bitable:app:readonly"], ["bitable:app"]]},
+    "query": ["page_size", "page_token"],
+    "body": [],
+    "risk": "read"
+  },
+  {
+    "name": "bitable.records.search",
+    "method": "POST",
+    "route": "/open-apis/bitable/v1/apps/{app_token}/tables/{table_id}/records/search",
+    "description": "Read records with optional view_id, field_names, filter and sort. Continue with page_token.",
+    "scopes": {"user": [["base:record:retrieve"], ["bitable:app:readonly"], ["bitable:app"]], "tenant": [["base:record:retrieve"], ["bitable:app:readonly"], ["bitable:app"]]},
+    "query": ["page_size", "page_token", "user_id_type"],
+    "body": ["view_id", "field_names", "filter", "sort", "automatic_fields"],
+    "risk": "read"
+  },
+  {
+    "name": "bitable.records.get",
+    "method": "GET",
+    "route": "/open-apis/bitable/v1/apps/{app_token}/tables/{table_id}/records/{record_id}",
+    "description": "Read a record by record ID before editing.",
+    "scopes": {"user": [["base:record:retrieve"], ["bitable:app:readonly"], ["bitable:app"]], "tenant": [["base:record:retrieve"], ["bitable:app:readonly"], ["bitable:app"]]},
+    "query": ["user_id_type", "display_formula_ref", "automatic_fields", "text_field_as_array"],
+    "body": [],
+    "risk": "read"
+  },
+  {
+    "name": "bitable.records.create",
+    "method": "POST",
+    "route": "/open-apis/bitable/v1/apps/{app_token}/tables/{table_id}/records",
+    "description": "Create one record using body.fields keyed by actual field names. Use a stable UUID client_token for a retry.",
+    "scopes": {"user": [["base:record:create"], ["bitable:app"]], "tenant": [["base:record:create"], ["bitable:app"]]},
+    "query": ["user_id_type", "client_token"],
+    "body": ["fields"],
+    "risk": "write"
+  },
+  {
+    "name": "bitable.records.update",
+    "method": "PUT",
+    "route": "/open-apis/bitable/v1/apps/{app_token}/tables/{table_id}/records/{record_id}",
+    "description": "Update only named fields in one record and reread the record.",
+    "scopes": {"user": [["base:record:update"], ["bitable:app"]], "tenant": [["base:record:update"], ["bitable:app"]]},
+    "query": ["user_id_type"],
+    "body": ["fields"],
+    "risk": "write"
+  },
+  {
+    "name": "bitable.records.batch_create",
+    "method": "POST",
+    "route": "/open-apis/bitable/v1/apps/{app_token}/tables/{table_id}/records/batch_create",
+    "description": "Create multiple records in body.records. Each entry has fields.",
+    "scopes": {"user": [["base:record:create"], ["bitable:app"]], "tenant": [["base:record:create"], ["bitable:app"]]},
+    "query": ["user_id_type", "client_token"],
+    "body": ["records"],
+    "risk": "write"
+  },
+  {
+    "name": "bitable.records.batch_update",
+    "method": "POST",
+    "route": "/open-apis/bitable/v1/apps/{app_token}/tables/{table_id}/records/batch_update",
+    "description": "Update selected records in body.records, each with record_id and fields.",
+    "scopes": {"user": [["base:record:update"], ["bitable:app"]], "tenant": [["base:record:update"], ["bitable:app"]]},
+    "query": ["user_id_type"],
+    "body": ["records"],
+    "risk": "write"
+  },
+  {
+    "name": "wiki.nodes.update_title",
+    "method": "POST",
+    "route": "/open-apis/wiki/v2/spaces/{space_id}/nodes/{node_token}/update_title",
+    "description": "Rename a Wiki node with body.title. Use the node token, and resolve obj_type/obj_token separately to edit the underlying content.",
+    "scopes": {"user": [["wiki:node:update"], ["wiki:wiki"]], "tenant": [["wiki:node:update"], ["wiki:wiki"]]},
+    "query": [],
+    "body": ["title"],
+    "risk": "write"
+  }
+]

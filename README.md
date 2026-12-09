@@ -1,6 +1,6 @@
 # 飞书 MCP for ChatGPT
 
-通过私有 ChatGPT 插件调用飞书，在手机或电脑上查询任务、日历等，也可执行白名单内的写入操作。Cloud Run 按需启动，无需在电脑上运行中继。
+通过私有 ChatGPT 插件调用飞书，在手机或电脑上查询任务、日历和消息，直接读取和编辑白名单支持的飞书在线文档。Cloud Run 按需启动，无需在电脑上运行中继。
 
 本项目连接中国版飞书，使用一个飞书自建应用和一个仅所有者可访问的 ChatGPT Site。部署需要能发布私有 MCP 的 ChatGPT Sites 账号，以及已启用结算的 Google Cloud 项目。
 
@@ -30,9 +30,25 @@ flowchart LR
 | [chatgpt-site/](chatgpt-site/) | 私有 MCP 插件入口、运维控制台和站点配置模板 |
 | [skills/feishu-workflow/](skills/feishu-workflow/) | 飞书工作流 Skill 与场景示例 |
 | [deploy-cloud-run.ps1](deploy-cloud-run.ps1) | 构建并部署后端 |
+| [backend/catalog/document-operations.json](backend/catalog/document-operations.json) | 在线文档补充操作及所需权限 |
 | [backend/scope-allowlist.json](backend/scope-allowlist.json) | 分别配置应用和用户身份的权限白名单 |
 
 后端按飞书身份、具体接口和实际授权范围校验每次调用。仓库内的默认清单包含 306 项应用权限和 300 项用户权限。部署新应用时，先按实际需求缩小清单，再让飞书后台使用同一份权限配置。
+
+## 读取与编辑在线文档
+
+在 ChatGPT 中选择飞书 MCP，提供飞书链接和目标范围。助手用 `feishu_list_operations` 查看可用接口、身份和参数，再用 `feishu_read` 或 `feishu_write` 操作。读取或编辑个人可访问的资源时使用 `user` 身份。
+
+| 资源 | 常用操作 |
+| --- | --- |
+| 电子表格 | 查询工作表及网格范围，按 A1 范围读取单元格。写入单个或多个区域，追加行，设置样式或调整子表 |
+| 飞书文档 | 读取纯文本、富文本块或子块。新建文档、插入内容、修改指定块，支持 Markdown 或 HTML 转换为文档块 |
+| 多维表格 | 查询数据表、视图、字段与记录，新建数据表和字段，单条或批量新增、更新记录 |
+| 知识库 | 解析节点及底层资源类型，读取或编辑对应的文档、表格或幻灯片，支持更新节点标题 |
+| 飞书幻灯片 | 通过飞书的 XML 接口读取和创建演示文稿，按页读取、添加或替换 |
+| 思维笔记 | 读取和新增节点，当前默认授权未开放已有节点编辑 |
+
+普通电子表格链接里的 `sheet` 是工作表 ID。例如 `sheet_id!A1:D20` 表示特定工作表的一块区域。大型表格分段读取。编辑前定位具体单元格、文档块或记录，编辑后回读核对。同一用户身份还需要具备目标文档层面的编辑权限。[工作流示例](skills/feishu-workflow/references/workflows.md)
 
 ## 读取个人聊天与会议
 

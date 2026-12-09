@@ -29,6 +29,20 @@
 2. 仅当用户要求写入时，查找当前目录中对应的任务写入或表格写入工具。普通工作表与多维表格独立识别。先读实际表头或字段，再按已有类型、权限和唯一标识定位要更新的位置。
 3. 目录缺少对应写入操作时，交付可复制的待办清单或表格行，并指出具体缺少的能力。支持写入时，保留其他字段，写入后校验每项结果。
 
+## 读取与编辑飞书在线文档
+
+优先用 `user` 身份。链接来自知识库时，调用 `wiki.spaces.get_node`，用链接里的节点 token 查 `obj_type` 和实际 `obj_token`。按资源类型选接口，知识库节点 ID 与底层文档、表格 ID 分开使用。
+
+| 资源 | 读取 | 编辑 |
+| --- | --- | --- |
+| 电子表格 | `sheets.sheets.list` 定位工作表。用 `sheets.values.get` 读取 `sheet_id!A1:D20`；确认公式时传 `valueRenderOption: "Formula"` | `sheets.values.update` 的 `body.valueRange` 放 `range` 和二维 `values`。新增记录用 `sheets.values.append`，需要明确插入新行时用 `insertDataOption: "INSERT_ROWS"`。样式使用 `sheets.values.style` |
+| 飞书文档 | 用 `docx.documents.raw_content` 看纯文本，编辑前用 `docx.blocks.list` 和 `docx.blocks.get` 定位精确块和版本 | `docx.blocks.batch_update` 修改指定块，新增用 `docx.blocks.children.create`。Markdown 转块用 `docx.blocks.convert`，有层级时通过 `docx.blocks.descendants.create` 插入；沿用当前版本，保留未修改的段落和样式 |
+| 多维表格 | 用 `bitable.tables.list`、`bitable.fields.list` 查数据表和列，用 `bitable.records.search` 查记录 | 用 `bitable.records.create` 或 `bitable.records.update`，`body.fields` 只放实际要变更的字段，再回读目标记录 |
+| 幻灯片 | 用 `slides.xml_presentations.get` 获取当前演示文稿和页 ID | 用 `slides.xml_presentation.slide.replace` 用实际页 ID、块 ID 和读取到的版本修改页面；替换整页时，替换 XML 根元素必须带对应页 ID，并保留未修改的元素 |
+| 思维笔记 | 用 `mindnotes.nodes.list` 读取节点结构 | 可按目录用 `mindnotes.nodes.create` 增加节点，已有节点修改取决于当前授权和接口目录 |
+
+分块读取大型表格，先确认工作表、有效行列和表头。 写单个单元格时使用完整范围，例如 `sheet_id!B2:B2`，并传入 `[[新值]]`。写入前回读目标范围或记录，写入后复查同一范围。追加、插入或创建遇到超时，先检查结果和可能的重复项。有版本参数时使用读取到的版本，冲突后重新读取再决定如何执行。用户提出删除时，先定位具体对象和范围，仅执行明确授权的删除。
+
 ## 读取指定聊天过去三天的讨论
 
 1. 用 `user` 身份，查 `im.chats.list` 或 `im.chats.search`，取得对应 `chat_id`。已知对方的用户 ID 时，可先用 `im.chat_p2p.batch_query` 解析已有私聊。
