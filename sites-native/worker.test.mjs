@@ -74,6 +74,10 @@ test('built Worker supports discover and blocks unsigned and cross-origin tool c
   const send = JSON.parse(search.result.content[0].text).operations.find((op) => op.name === 'im.messages.create');
   assert.equal(send.method, 'POST');
   assert.ok(send.body.includes('receive_id'));
+  requestList.arguments = { prefix: 'im.messages.create', identity: 'tenant' };
+  const botList = await (await worker.fetch(request('tools/call', requestList, { 'oai-authenticated-user-id': 'owner' }), {})).json();
+  assert.deepEqual(JSON.parse(botList.result.content[0].text).operations[0].body,
+    ['msg_type', 'text', 'content', 'uuid', 'image_key', 'file_key']);
   const foreign = new Request('https://private.example/api/oauth/start/1', {
     method: 'POST', headers: { origin: 'https://foreign.example', 'oai-authenticated-user-id': 'owner' },
   });

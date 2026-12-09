@@ -92,7 +92,7 @@ flowchart LR
 
 在 ChatGPT 里选中飞书 MCP 并附上源文件。`feishu_upload_image` 处理 PNG、JPG、WebP 和 GIF，单张最多 10 MB。`feishu_upload_file` 处理 HTML、PDF、DOCX、XLSX、PPTX、ZIP、CSV 和 TXT，单个最多 30 MB。两个工具使用 ChatGPT 的 HTTPS 附件引用下载文件，支持 `oaiusercontent.com` 子域名和带单文件只读签名的 Azure Blob 地址。对于使用 `/mnt/data/...` 的旧调用，工具返回附件入参错误和可用的上传方式。
 
-附件上传由飞书应用身份完成。需要让机器人发给自己时，`feishu_write` 使用 `im.messages.create` 和 `tenant` 身份，在 `body` 中传回一个 `image_key` 或 `file_key`。机器人只发给完成当前应用 OAuth 的飞书账号。已部署控制台的实例也可以让用户直接选择设备里的文件。失败响应包含出错阶段、请求编号和可用的飞书状态码，便于对应运行日志。
+附件上传由飞书应用身份完成。机器人消息使用 `feishu_write`、`im.messages.create` 和 `tenant` 身份。文本传 `msg_type: "text"` 和 `text`，卡片传 `msg_type: "interactive"` 和 `content`，图片或文件传一个 `image_key` 或 `file_key`。机器人消息的收件人固定为完成当前应用 OAuth 的飞书账号。同一条文本或卡片消息重试时沿用原 `uuid`。已部署控制台的实例也可以让用户直接选择设备里的文件。失败响应包含出错阶段、请求编号和可用的飞书状态码，便于对应运行日志。
 
 ## 本地验证
 

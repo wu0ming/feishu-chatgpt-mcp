@@ -3,7 +3,7 @@ const instructions = [
   '使用 feishu_list_operations 按业务前缀或英文关键词发现可用操作、身份和字段。个人飞书数据用 user，应用资源用 tenant。',
   '找不到操作时，核对业务前缀、身份和分页。区分目录缺少操作、应用没有授权及资源层面的访问限制。',
   '写入前核对用户授权和具体目标。更新已有资源时先读当前内容，只修改用户指定的字段。',
-  '代用户发消息时，先明确收件人及内容并取得授权，再使用 feishu_write 和 user。图片或文件先通过专用工具上传取得 image_key 或 file_key，机器人发送附件时只能发给绑定账号。',
+  '代用户发消息时，先明确收件人及内容并取得授权，再使用 feishu_write 和 user。以机器人身份用 tenant 发送文本、卡片或附件，收件人固定为绑定账号。图片或文件先通过专用工具上传取得 image_key 或 file_key。',
   '按接口实际分页字段读取。写入超时或结果不明确时先查询目标状态或回执，确认执行结果后再决定是否重试。',
 ].join(' ');
 const identity = { type: 'string', enum: ['user', 'tenant'], description: 'Choose the Feishu identity explicitly.' };

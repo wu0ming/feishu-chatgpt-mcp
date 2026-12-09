@@ -181,15 +181,23 @@ export async function readChatGPTAttachment(file, kind, request = fetch) {
 
 const keyPatterns = { image_key: /^img_[A-Za-z0-9_-]{1,192}$/, file_key: /^file_[A-Za-z0-9_-]{1,192}$/ };
 
-export function messageResource(args) {
-  const fields = args.body && typeof args.body === 'object' ? Object.keys(args.body) : [];
-  const field = fields[0];
-  if ([args.path, args.query].some((value) => value !== undefined && (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length))
-      || fields.length !== 1 || !Object.hasOwn(keyPatterns, field) || typeof args.body[field] !== 'string'
-      || !keyPatterns[field].test(args.body[field])) {
-    throw new ImageMessageError(400, 'Supply exactly one uploaded image_key or file_key. The recipient is the authorized account');
+const botMessageFields = new Set(['msg_type', 'text', 'content', 'uuid']);
+
+export function messageResource({ path = {}, query = {}, body }) {
+  if (!isObject(body) || [path, query].some((value) => !isObject(value) || Object.keys(value).length)
+      || Object.hasOwn(body, 'receive_id')) {
+    throw new ImageMessageError(400, 'The bot recipient is the authorized account. Supply message fields in body');
   }
-  return { field, key: args.body[field], type: field === 'image_key' ? 'image' : 'file' };
+  const fields = Object.keys(body);
+  if (['text', 'interactive'].includes(body.msg_type) && fields.every((field) => botMessageFields.has(field))) {
+    return { message: body };
+  }
+  const field = fields[0];
+  if (fields.length === 1 && Object.hasOwn(keyPatterns, field) && typeof body[field] === 'string'
+      && keyPatterns[field].test(body[field])) {
+    return { field, key: body[field], type: field === 'image_key' ? 'image' : 'file' };
+  }
+  throw new ImageMessageError(400, 'Supply msg_type text or interactive with its content, or one uploaded image_key or file_key');
 }
 
 const recipientPatterns = {
@@ -316,17 +324,22 @@ export function imageMessages(credentials, request = fetch, { fileTimeoutMs = 20
         throw error;
       }
     },
-    async send({ field, key, type }) {
+    async send({ field, key, type, message }) {
       const token = await requireGrant(sendScope);
       const recipient = await credentials.ownerOpenId().catch(() => {
         throw new ImageMessageError(503, 'Unable to read the linked Feishu account', 'recipient');
       });
       if (typeof recipient !== 'string' || !/^ou_[a-zA-Z0-9_]{1,128}$/.test(recipient)) {
-        throw new ImageMessageError(409, 'Authorize your Feishu account before sending attachments', 'recipient');
+        throw new ImageMessageError(409, 'Authorize your Feishu account before sending as the bot', 'recipient');
       }
-      const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(`${recipient}:${key}`)));
-      const uuid = Array.from(hash.subarray(0, 20), (byte) => byte.toString(16).padStart(2, '0')).join('');
-      const body = JSON.stringify({ receive_id: recipient, msg_type: type, content: JSON.stringify({ [field]: key }), uuid });
+      let body;
+      if (message) {
+        body = userMessagePayload({ query: { receive_id_type: 'open_id' }, body: { ...message, receive_id: recipient } }).requestBody;
+      } else {
+        const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(`${recipient}:${key}`)));
+        const uuid = Array.from(hash.subarray(0, 20), (byte) => byte.toString(16).padStart(2, '0')).join('');
+        body = JSON.stringify({ receive_id: recipient, msg_type: type, content: JSON.stringify({ [field]: key }), uuid });
+      }
       const data = await feishu('/messages?receive_id_type=open_id', token, body, 'application/json', 'feishu_send');
       if (typeof data?.message_id !== 'string' || !/^om_[a-zA-Z0-9_]{1,128}$/.test(data.message_id)) {
         throw new ImageMessageError(502, 'Feishu did not return a message ID', 'feishu_send', { upstream_http_status: 200, provider_code: 0 });

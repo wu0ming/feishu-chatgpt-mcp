@@ -92,8 +92,8 @@ export function loadOperations(catalogRoot, policy) {
   if (policy.scopes.tenant.includes(sendScope)) {
     sendScopes.tenant = [[sendScope]];
     sendInputs.tenant = {
-      description: 'Send one uploaded image_key or file_key as the bot to the authorized Feishu account.',
-      query: [], body: ['image_key', 'file_key'],
+      description: 'Send as the bot to the bound Feishu account. For text use msg_type=text and text; for cards use msg_type=interactive and content. Reuse uuid on retry. For attachments pass one image_key or file_key.',
+      query: [], body: ['msg_type', 'text', 'content', 'uuid', 'image_key', 'file_key'],
     };
   }
   if (Object.keys(sendScopes).length) {

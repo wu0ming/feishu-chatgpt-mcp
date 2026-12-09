@@ -266,6 +266,10 @@ test('real attachment bytes reach Feishu multipart and image messages use only t
   await assert.rejects(readUpload([Buffer.from('<svg>fake image</svg>')], undefined, 'image'), /Choose a PNG/);
   assert.throws(() => messageResource({ body: { image_key: 'img_v3_fixture' }, query: { receive_id_type: 'chat_id' } }));
   assert.throws(() => messageResource({ body: { image_key: 'img_v3_fixture', file_key: 'file_v2_fixture' } }));
+  assert.throws(() => messageResource({ body: { msg_type: 'text', text: 'hello', receive_id: 'ou_other' } }),
+    /recipient is the authorized account/);
+  assert.throws(() => messageResource({ query: { receive_id_type: 'chat_id' }, body: { msg_type: 'interactive', content: {} } }),
+    /recipient is the authorized account/);
 
   const messageRequests = [];
   const images = imageMessages({
@@ -304,6 +308,21 @@ test('real attachment bytes reach Feishu multipart and image messages use only t
   await images.send(messageResource({ body: uploadedFile }));
   assert.equal(messageRequests[2].msg_type, 'file');
   assert.deepEqual(JSON.parse(messageRequests[2].content), uploadedFile);
+  const card = { elements: [{ tag: 'markdown', content: '**Test card**' }] };
+  for (const [msg_type, message, content] of [
+    ['text', { text: 'Test message' }, { text: 'Test message' }],
+    ['interactive', { content: card }, card],
+  ]) {
+    const uuid = 'bot-fixture-' + msg_type;
+    assert.deepEqual(await images.send(messageResource({ body: { msg_type, ...message, uuid } })),
+      { sent: true, message_id: 'om_fixture' });
+    assert.deepEqual(messageRequests.at(-1), {
+      receive_id: 'ou_fixture_owner', msg_type, uuid, content: JSON.stringify(content),
+    });
+  }
+  await assert.rejects(images.send(messageResource({ body: { msg_type: 'interactive', content: 'invalid' } })),
+    /Message content must be a JSON object/);
+  assert.equal(messageRequests.length, 5);
   const refused = imageMessages({ get: async () => ({ token: 'sensitive-fixture', scopes: new Set(['im:resource']) }) },
     () => Response.json({ code: 234001, msg: 'Invalid request https://private.example?token=hidden sensitive-fixture' }, { status: 400 }));
   await assert.rejects(refused.upload(file, 'file'), (error) => error.stage === 'feishu_upload'
