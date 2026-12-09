@@ -1,5 +1,3 @@
-import { createHash, randomUUID } from 'node:crypto';
-
 export const uploadScope = 'im:resource';
 export const sendScope = 'im:message:send_as_bot';
 export const userSendScopes = ['im:message', 'im:message.send_as_user'];
@@ -7,6 +5,18 @@ export const sendOperation = 'im.messages.create';
 export const imageLimit = 10_000_000;
 export const fileLimit = 30_000_000;
 const endpoint = 'https://open.feishu.cn/open-apis/im/v1';
+const decoder = new TextDecoder();
+const encoder = new TextEncoder();
+
+function containsBytes(bytes, text) {
+  const pattern = encoder.encode(text);
+  let offset = bytes.indexOf(pattern[0]);
+  while (offset !== -1) {
+    if (pattern.every((byte, index) => bytes[offset + index] === byte)) return true;
+    offset = bytes.indexOf(pattern[0], offset + 1);
+  }
+  return false;
+}
 
 export class ImageMessageError extends Error {
   constructor(status, message, stage = 'validation', upstream = {}) {
@@ -40,14 +50,23 @@ async function readBytes(body, length, limit, stage = 'receive_bytes') {
     throw new ImageMessageError(422, 'Attachment transfer ended before the file could be read', stage);
   }
   if (size === 0) throw new ImageMessageError(400, 'Attachment is empty', stage);
-  return Buffer.concat(chunks, size);
+  if (globalThis.Buffer) return globalThis.Buffer.concat(chunks, size);
+  if (chunks.length === 1) return chunks[0];
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
 }
 
 function identifyImage(bytes) {
   const size = bytes.length;
-  const header = bytes.toString('ascii', 0, 12);
-  if (size > 24 && bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))
-      && bytes.readUInt32BE(8) === 13 && bytes.toString('ascii', 12, 16) === 'IHDR') {
+  const header = decoder.decode(bytes.subarray(0, 12));
+  if (size > 24 && [0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10].every((byte, index) => bytes[index] === byte)
+      && new DataView(bytes.buffer, bytes.byteOffset).getUint32(8) === 13
+      && decoder.decode(bytes.subarray(12, 16)) === 'IHDR') {
     return { bytes, type: 'image/png', filename: 'image.png' };
   }
   if (size > 12 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
@@ -74,18 +93,18 @@ const documentTypes = {
 };
 
 function identifyFile(bytes, name, mime) {
-  const isPdf = bytes.subarray(0, 5).toString('ascii') === '%PDF-';
-  const isZip = bytes.length >= 4 && [0x04034b50, 0x06054b50].includes(bytes.readUInt32LE());
-  const isHtml = /^\uFEFF?\s*(?:<!doctype\s+html\b|<!--|<[a-z][\w-]*[\s>/])/i.test(bytes.toString('utf8', 0, 4096)) && !bytes.includes(0);
+  const isPdf = decoder.decode(bytes.subarray(0, 5)) === '%PDF-';
+  const isZip = bytes.length >= 4 && [0x04034b50, 0x06054b50].includes(new DataView(bytes.buffer, bytes.byteOffset).getUint32(0, true));
+  const isHtml = /^\s*(?:<!doctype\s+html\b|<!--|<[a-z][\w-]*[\s>/])/i.test(decoder.decode(bytes.subarray(0, 4096))) && !bytes.includes(0);
   const extension = name?.match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase();
   const expected = extension === 'htm' ? 'html' : extension;
   let actual;
   if (isPdf) actual = 'pdf';
   else if (isZip) {
     if (expected === 'zip') actual = 'zip';
-    else if (bytes.includes('ppt/presentation.xml')) actual = 'pptx';
-    else if (bytes.includes('word/document.xml')) actual = 'docx';
-    else if (bytes.includes('xl/workbook.xml')) actual = 'xlsx';
+    else if (containsBytes(bytes, 'ppt/presentation.xml')) actual = 'pptx';
+    else if (containsBytes(bytes, 'word/document.xml')) actual = 'docx';
+    else if (containsBytes(bytes, 'xl/workbook.xml')) actual = 'xlsx';
     else actual = 'zip';
   } else if (isHtml) actual = 'html';
   else if (['csv', 'txt'].includes(expected) && !bytes.includes(0)) actual = expected;
@@ -149,7 +168,7 @@ export async function readChatGPTAttachment(file, kind, request = fetch) {
   }
   let response;
   try {
-    response = await request(url, { redirect: 'error', signal: AbortSignal.timeout(20_000) });
+    response = await request(url, { redirect: 'manual', signal: AbortSignal.timeout(20_000) });
   } catch {
     throw new ImageMessageError(422, 'Could not download the attachment. Attach it again or use the private Site', 'attachment_download');
   }
@@ -192,7 +211,7 @@ export function userMessagePayload({ path = {}, query = {}, body }) {
     return fail('Use the user message fields for im.messages.create');
   }
   const { receive_id_type: recipientType } = query;
-  const { receive_id, msg_type = 'text', uuid = randomUUID() } = body;
+  const { receive_id, msg_type = 'text', uuid = crypto.randomUUID() } = body;
   if (!Object.hasOwn(recipientPatterns, recipientType) || typeof receive_id !== 'string' || receive_id.length > 254
       || !recipientPatterns[recipientType].test(receive_id)) return fail('Supply one explicit recipient ID and its matching receive_id_type');
   if (!userMessageTypes.has(msg_type)) return fail('Unsupported user message type');
@@ -219,7 +238,7 @@ export function userMessagePayload({ path = {}, query = {}, body }) {
     return fail('Provide only the uploaded key for an image or file message');
   }
   const requestBody = JSON.stringify({ receive_id, msg_type, content: JSON.stringify(content), uuid });
-  if (Buffer.byteLength(requestBody) > (['post', 'interactive'].includes(msg_type) ? 30_000 : 150_000)) {
+  if (encoder.encode(requestBody).byteLength > (['post', 'interactive'].includes(msg_type) ? 30_000 : 150_000)) {
     return fail('Message exceeds the Feishu size limit for this type');
   }
   return { recipientType, requestBody, uuid };
@@ -232,7 +251,7 @@ export function imageMessages(credentials, request = fetch) {
     let response;
     try {
       response = await request(endpoint + path, {
-        method: 'POST', headers, body, redirect: 'error', signal: AbortSignal.timeout(20_000),
+        method: 'POST', headers, body, redirect: 'manual', signal: AbortSignal.timeout(20_000),
       });
     } catch (error) {
       throw new ImageMessageError(error?.name === 'TimeoutError' ? 504 : 502, 'Could not reach the Feishu API', stage);
@@ -302,7 +321,8 @@ export function imageMessages(credentials, request = fetch) {
       if (typeof recipient !== 'string' || !/^ou_[a-zA-Z0-9_]{1,128}$/.test(recipient)) {
         throw new ImageMessageError(409, 'Authorize your Feishu account before sending attachments', 'recipient');
       }
-      const uuid = createHash('sha256').update(`${recipient}:${key}`).digest('hex').slice(0, 40);
+      const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(`${recipient}:${key}`)));
+      const uuid = Array.from(hash.subarray(0, 20), (byte) => byte.toString(16).padStart(2, '0')).join('');
       const body = JSON.stringify({ receive_id: recipient, msg_type: type, content: JSON.stringify({ [field]: key }), uuid });
       const data = await feishu('/messages?receive_id_type=open_id', token, body, 'application/json', 'feishu_send');
       if (typeof data?.message_id !== 'string' || !/^om_[a-zA-Z0-9_]{1,128}$/.test(data.message_id)) {

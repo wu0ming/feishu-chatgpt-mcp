@@ -4,6 +4,8 @@
 
 本项目连接中国版飞书，使用一个飞书自建应用和一个仅所有者可访问的 ChatGPT Site。部署需要能发布私有 MCP 的 ChatGPT Sites 账号，以及已启用结算的 Google Cloud 项目。
 
+另有 [Sites 原生版](sites-native/README.md)。该方案在独立的私有 Site 中直接调用飞书 HTTP API，使用 Sites D1 保存 OAuth 授权。
+
 ## 架构图
 
 ![飞书 MCP 云端架构图，展示从 ChatGPT 到飞书的调用链、身份授权和按需启动](docs/feishu-mcp-architecture.png)

@@ -1,0 +1,72 @@
+const byId = (id) => document.getElementById(id);
+const show = (id, value) => { byId(id).textContent = value; };
+
+async function api(path, options) {
+  const response = await fetch(path, options);
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.message ?? '请求失败');
+  return data;
+}
+
+async function checkStatus() {
+  try {
+    const { tenant, user } = await api('/api/status');
+    show('tenant', tenant.ready ? `已连接 · ${tenant.scopes} 项权限` : tenant.reason ?? '未连接');
+    show('user', user.ready ? `已授权 · ${user.scopes} / ${user.expected} 项权限` : user.reason ?? '等待授权');
+  } catch (error) {
+    show('tenant', error.message);
+    show('user', '等待检查');
+  }
+}
+
+byId('refresh-status').onclick = checkStatus;
+const steps = { start: 'start', complete: 'complete', 'refresh-token': 'refresh' };
+const outcomes = { authorized: '授权完成', pending: '等待飞书确认，请稍后再试', expired: '授权链接已过期',
+  failed: '飞书拒绝授权', 'different-account': '两批授权需要使用同一飞书账号', refreshed: '令牌续期成功' };
+for (const [id, action] of Object.entries(steps)) {
+  byId(id).onclick = async () => {
+    const batch = byId('batch').value;
+    byId(id).disabled = true;
+    show('auth-result', '正在处理…');
+    try {
+      const data = await api(`/api/oauth/${action}/${batch}`, { method: 'POST' });
+      if (action === 'start') {
+        const link = byId('authorize');
+        link.href = data.verificationUrl;
+        link.hidden = false;
+        show('auth-result', `第 ${batch} 批授权页已生成，有效期 ${data.expiresIn} 秒。`);
+      } else {
+        show('auth-result', outcomes[data.state] ?? '请求完成');
+        if (data.state === 'authorized') byId('authorize').hidden = true;
+        await checkStatus();
+      }
+    } catch (error) { show('auth-result', error.message); }
+    finally { byId(id).disabled = false; }
+  };
+}
+
+byId('upload').onsubmit = async (event) => {
+  event.preventDefault();
+  const file = byId('file').files[0];
+  if (!file) return;
+  const kind = byId('kind').value;
+  const button = event.currentTarget.querySelector('button');
+  button.disabled = true;
+  show('upload-result', '正在上传…');
+  try {
+    const result = await api('/api/upload/' + kind, {
+      method: 'POST', headers: { 'Content-Type': file.type || 'application/octet-stream',
+        'X-File-Name': encodeURIComponent(file.name) }, body: file,
+    });
+    show('upload-result', Object.values(result)[0]);
+  } catch (error) { show('upload-result', error.message); }
+  finally { button.disabled = false; }
+};
+
+const ticket = new URLSearchParams(location.hash.slice(1)).get('download');
+if (ticket) {
+  byId('ticket').value = ticket;
+  byId('download-section').hidden = false;
+  byId('download-section').scrollIntoView();
+}
+await checkStatus();

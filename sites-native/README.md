@@ -1,0 +1,35 @@
+# 飞书 MCP · Sites 原生版
+
+原生版在 ChatGPT Sites Worker 内运行 MCP，复用仓库的权限白名单、接口目录、飞书授权流程和附件处理。用户身份使用当前应用完成两批授权，每批的刷新令牌单独保存。应用身份先核对飞书开放平台实际授予的权限。
+
+```mermaid
+flowchart LR
+  ChatGPT["ChatGPT 私有 MCP"] --> Worker["Sites Worker"]
+  Console["私有站点控制台"] --> Worker
+  Worker -->|"固定接口、HTTPS"| Feishu["飞书开放平台"]
+  Worker -->|"加密的 OAuth 令牌与刷新锁"| D1["Sites D1"]
+  Secrets["Sites 加密变量"] --> Worker
+```
+
+## 本地构建与发布
+
+用 Node.js 22 或更新版本，在仓库根目录执行。
+
+```powershell
+npm ci --prefix sites-native
+node sites-native/build.mjs
+node --test sites-native/worker.test.mjs
+```
+
+构建时校验并编入固定接口目录，输出 `dist/server/index.js`。创建独立的私有 Site，把 [hosting.example.json](hosting.example.json) 复制到 Site 源码根目录的 `.openai/hosting.json` 并填上项目 ID。源码包含 `drizzle/` 下的 D1 迁移，发布时由 Sites 应用。
+
+通过 Sites 的环境变量设置界面配置 `FEISHU_APP_ID`、`FEISHU_APP_SECRET`、`TOKEN_ENCRYPTION_KEY`。后两项设为加密变量。令牌密钥使用独立的 32 字节随机值，以 64 位小写十六进制表示。同一个飞书自建应用可以复用 App ID 和 App Secret。在控制台用同一飞书账号完成两批授权，通过「测试续期」检查飞书是否发回新的凭证。
+
+## 验收
+
+1. `/healthz` 返回 Worker 类型、MCP 版本、D1 绑定和已载入目录的接口数量。
+2. 私有控制台检查两种身份并校对权限。发布创建的同名 ChatGPT 插件调用 `feishu_connection_status`，随后以用户身份查询任务或指定的会话。
+3. 创建一份专用测试文档，写入唯一标记后回读。测试文档保留在原作者的飞书空间，便于核验。
+4. 上传一张测试 PNG 和一个接近 30 MB 的合成聊天文件，核对 Feishu 返回的附件键。用云空间测试文件回读流式下载，比较字节数和 SHA-256。ChatGPT 对话附件与控制台上传走不同入口，应分别验收。
+
+聊天图片和聊天文件的应用上限为 10 MB 和 30 MB。云盘下载流式转发，短时下载链接绑定访问该 Site 的 ChatGPT 用户。原生版验证控制台提供连接、授权和本地附件上传，稳定版控制台的调用历史界面未移植。当前目录里的操作范围以仓库白名单为准，需长期保留文件时可直接使用飞书云空间。

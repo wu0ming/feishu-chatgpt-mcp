@@ -113,7 +113,7 @@ test('user sends use a user token, preserve recipient and type, and never retry 
     ownerOpenId: () => assert.fail('User send must use the selected recipient'),
   }, async (url, options) => {
     assert.equal(options.headers.Authorization, 'Bearer user_fixture');
-    assert.equal(options.redirect, 'error');
+    assert.equal(options.redirect, 'manual');
     const body = JSON.parse(options.body);
     requests.push({ url, body, content: JSON.parse(body.content) });
     return rejected
@@ -227,7 +227,7 @@ test('real attachment bytes reach Feishu multipart and image messages use only t
   const downloaded = await readChatGPTAttachment({ download_url: 'https://files.oaiusercontent.com/example', file_id: 'file-fixture' }, 'image',
     async (url, options) => {
       assert.equal(url.hostname, 'files.oaiusercontent.com');
-      assert.equal(options.redirect, 'error');
+      assert.equal(options.redirect, 'manual');
       return new Response(png);
     });
   const blob = new URL('https://fixtureaccount.blob.core.windows.net/fixture/image.webp');
@@ -235,7 +235,7 @@ test('real attachment bytes reach Feishu multipart and image messages use only t
   blob.search = new URLSearchParams(sas).toString();
   const signed = await readChatGPTAttachment({ download_url: blob.href, file_id: 'file-fixture' }, 'image', (url, options) => {
     assert.equal(url.href, blob.href);
-    assert.equal(options.redirect, 'error');
+    assert.equal(options.redirect, 'manual');
     assert.equal(options.headers, undefined);
     return new Response(png);
   });
