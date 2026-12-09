@@ -5,6 +5,7 @@ import { ImageMessageError, imageMessages, messageResource, readChatGPTAttachmen
 import { initResult, rpcResult, tools } from '../backend/protocol.mjs';
 import { d1Grants, encryptedRecords } from './d1-auth.mjs';
 import { apiRequest, invoke, readText, RequestFailure } from './feishu-http.mjs';
+import { attachmentContent } from './attachment-content.mjs';
 import { largeFileFixture, verifyReads, verifyDocument } from './verify.mjs';
 import { classifyTool, failureOutcome, listActivity, recordActivity } from './activity.mjs';
 import { downloadUrl, fileDisposition, downloadTicketMs, downloadTicketPattern } from '../backend/drive-file.mjs';
@@ -18,6 +19,7 @@ import dashboardJs from '../chatgpt-site/dashboard.js';
 const { policy, operations: catalog, batches } = __FEISHU_CATALOG__;
 const operations = new Map(catalog);
 const version = '2026-07-28';
+const messageDownload = 'im.messages.resources.download';
 const privateHeaders = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer' };
 const json = (value, status = 200) => Response.json(value, { status, headers: privateHeaders });
@@ -85,6 +87,13 @@ async function callTool(name, args, env, viewer, request) {
   if (args.body?.file_name !== undefined && (typeof args.body.file_name !== 'string' || args.body.file_name.length > 180)) {
     throw new RequestFailure('Invalid download filename');
   }
+  if (operation.name === messageDownload && args.body?.delivery !== 'link') {
+    if (args.body?.delivery !== undefined && args.body.delivery !== 'attachment') {
+      throw new RequestFailure('Invalid attachment delivery');
+    }
+    const response = await fetchDownload(operation, args, grant.token, request.signal, 30_000);
+    return { attachmentResult: await attachmentContent(response, args) };
+  }
   const ticket = await cipher.seal({ args, expires: Date.now() + downloadTicketMs }, ticketContext);
   if (!downloadTicketPattern.test(ticket)) throw new RequestFailure('Download link exceeds the permitted size');
   const url = new URL('/', request.url);
@@ -102,26 +111,11 @@ async function download(request, env, viewer) {
   const { args } = saved;
   const { operation, grant } = await getOperation(args, false, credentials);
   if (!operation.download) throw new RequestFailure('Download is not permitted', 403);
-  const { route } = invocationParts(operation, args);
-  const url = downloadUrl(route, args.query);
-  const options = apiRequest(operation, { ...args, query: {} }, grant.token,
-    AbortSignal.any([request.signal, AbortSignal.timeout(300_000)])).options;
+  const result = await fetchDownload(operation, args, grant.token, request.signal, 300_000);
   const markdown = operation.download === 'markdown';
-  if (markdown) {
-    options.body = JSON.stringify({ format: 'markdown', export_option: { export_block_id: false, export_style_attrs: false },
-      extra_param: JSON.stringify({ enable_user_cite_reference_map: true, return_html5_block_data: true }) });
-  }
-  const result = await fetch(url, options);
-  const disposition = result.headers.get('content-disposition');
   const headers = { ...privateHeaders, 'Content-Type': 'application/octet-stream',
-    'Content-Disposition': fileDisposition(disposition, args.body?.file_name || (markdown ? 'feishu-document.md' : undefined)) };
-  if (!result.ok || !result.body || (!markdown && !disposition && /^application\/json\b/i.test(result.headers.get('content-type') ?? ''))) {
-    let code;
-    if (/^application\/json\b/i.test(result.headers.get('content-type') ?? '')) {
-      try { code = JSON.parse(await readText(result, 16_384)).code; } catch { /* Keep the HTTP status. */ }
-    } else await result.body?.cancel().catch(() => {});
-    throw new RequestFailure('Feishu did not return a downloadable file', result.ok ? 502 : result.status, code);
-  }
+    'Content-Disposition': fileDisposition(result.headers.get('content-disposition'),
+      args.body?.file_name || (markdown ? 'feishu-document.md' : undefined)) };
   if (markdown) {
     const payload = JSON.parse(await readText(result, 24_000_000));
     const document = payload.data?.document;
@@ -133,6 +127,28 @@ async function download(request, env, viewer) {
   const size = result.headers.get('content-length');
   if (!result.headers.has('content-encoding') && /^\d+$/.test(size ?? '')) headers['Content-Length'] = size;
   return new Response(result.body, { headers });
+}
+
+async function fetchDownload(operation, args, token, signal, timeout) {
+  const { route } = invocationParts(operation, args);
+  const url = downloadUrl(route, args.query);
+  const options = apiRequest(operation, { ...args, query: {} }, token,
+    AbortSignal.any([signal, AbortSignal.timeout(timeout)])).options;
+  const markdown = operation.download === 'markdown';
+  if (markdown) {
+    options.body = JSON.stringify({ format: 'markdown', export_option: { export_block_id: false, export_style_attrs: false },
+      extra_param: JSON.stringify({ enable_user_cite_reference_map: true, return_html5_block_data: true }) });
+  }
+  const result = await fetch(url, options);
+  const disposition = result.headers.get('content-disposition');
+  if (!result.ok || !result.body || (!markdown && !disposition && /^application\/json\b/i.test(result.headers.get('content-type') ?? ''))) {
+    let code;
+    if (/^application\/json\b/i.test(result.headers.get('content-type') ?? '')) {
+      try { code = JSON.parse(await readText(result, 16_384)).code; } catch { /* Keep the HTTP status. */ }
+    } else await result.body?.cancel().catch(() => {});
+    throw new RequestFailure('Feishu did not return a downloadable file', result.ok ? 502 : result.status, code);
+  }
+  return result;
 }
 
 function problem(error) {
@@ -206,6 +222,9 @@ async function mcp(request, env, viewer, ctx) {
       const name = rpc.params?.name;
       const { value, details } = await tracked(ctx, env, viewer, classifyTool(name, args),
         () => callTool(name, args, env, viewer, request));
+      if (name === 'feishu_read' && args.operation === messageDownload && value?.attachmentResult) {
+        return json(rpcResult(id, value.attachmentResult));
+      }
       return json(rpcResult(id, {
         ...(details ? { isError: true, structuredContent: { error: details } } : {}),
         content: [{ type: 'text', text: JSON.stringify(details ?? value) }],

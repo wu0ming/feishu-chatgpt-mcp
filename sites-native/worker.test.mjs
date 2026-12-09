@@ -183,11 +183,21 @@ test('chat reads enumerate attachments and download original bytes with the exis
       { tag: 'md', text: '![fixture](img_md)' }]] }),
     message('card', 'interactive', { elements: [{ tag: 'img', img_key: 'img_card' }] }),
     message('sticker', 'sticker', { file_key: 'file_sticker' })];
-  const bytes = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a);
+  const bytes = Uint8Array.from(Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/tWoAAAAASUVORK5CYII=', 'base64'));
+  const fileBytes = Uint8Array.of(0, 99, 128, 255);
   const upstream = t.mock.method(globalThis, 'fetch', async (url, options) => {
     assert.equal(options.headers.Authorization, 'Bearer user-fixture');
     if (url.pathname === '/open-apis/im/v1/messages') {
       return Response.json({ code: 0, data: { items: messages, has_more: true, page_token: 'next' } });
+    }
+    if (url.pathname.endsWith('/om_file/resources/file_fixture')) {
+      assert.equal(url.searchParams.get('type'), 'file');
+      return new Response(fileBytes, { headers: { 'Content-Type': 'application/octet-stream',
+        'Content-Disposition': "attachment; filename*=UTF-8''%E6%B5%8B%E8%AF%95.dat" } });
+    }
+    if (url.pathname.endsWith('/om_file/resources/file_large')) {
+      return new Response(fileBytes, { headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': '4000001' } });
     }
     assert.equal(url.href, 'https://open.feishu.cn/open-apis/im/v1/messages/om_image/resources/img_fixture?type=image');
     return new Response(bytes, { headers: { 'Content-Type': 'image/png',
@@ -213,7 +223,7 @@ test('chat reads enumerate attachments and download original bytes with the exis
   const { message_id, file_key, type } = result.attachments[0];
   const path = { message_id, file_key };
   assert.equal((await call('im.messages.resources.download', { path, query: { type: 'video' } })).isError, true);
-  const download = await call('im.messages.resources.download', { path, query: { type } });
+  const download = await call('im.messages.resources.download', { path, query: { type }, body: { delivery: 'link' } });
   const link = new URL(JSON.parse(download.content[0].text).download_url);
   const ticket = new URLSearchParams(link.hash.slice(1)).get('download');
   assert.equal(upstream.mock.callCount(), 1);
@@ -224,4 +234,19 @@ test('chat reads enumerate attachments and download original bytes with the exis
   assert.equal(actual.status, 200);
   assert.match(actual.headers.get('content-disposition'), /original\.png/);
   assert.deepEqual(new Uint8Array(await actual.arrayBuffer()), bytes);
+  const image = await call('im.messages.resources.download', { path, query: { type } });
+  assert.deepEqual(JSON.parse(image.content[0].text), { filename: 'original.png', mime_type: 'image/png',
+    size_bytes: bytes.length, content_type: 'image' });
+  assert.equal(image.content[1].type, 'image');
+  assert.equal(image.content[1].mimeType, 'image/png');
+  assert.deepEqual(Uint8Array.from(Buffer.from(image.content[1].data, 'base64')), bytes);
+  const file = await call('im.messages.resources.download', { path: { message_id: 'om_file', file_key: 'file_fixture' },
+    query: { type: 'file' } });
+  assert.equal(JSON.parse(file.content[0].text).filename, '\u6d4b\u8bd5.dat');
+  assert.equal(file.content[1].type, 'resource');
+  assert.deepEqual(Uint8Array.from(Buffer.from(file.content[1].resource.blob, 'base64')), fileBytes);
+  const tooLarge = await call('im.messages.resources.download', { path: { message_id: 'om_file', file_key: 'file_large' },
+    query: { type: 'file' } });
+  assert.equal(tooLarge.isError, true);
+  assert.equal(tooLarge.structuredContent.error.http_status, 413);
 });

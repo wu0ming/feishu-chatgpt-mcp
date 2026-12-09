@@ -3,10 +3,10 @@
     "name": "im.messages.resources.download",
     "method": "GET",
     "route": "/open-apis/im/v1/messages/{message_id}/resources/{file_key}",
-    "description": "Download one original chat attachment by its message_id and file_key (use image_key as file_key for images). Set query.type to image for images or file for files, audio, and video. Read the chat history or message first for attachment references. Optional body.file_name sets the download name.",
+    "description": "Return one original chat attachment in the Sites MCP response by its message_id and file_key. Set query.type to image or file (including audio and video). Read the chat history first for the matching IDs. Optional body.file_name sets the filename. Request body.delivery=link only when explicitly asked for a browser download link.",
     "scopes": {"user": [["im:message:readonly"]], "tenant": [["im:message:readonly"]]},
     "query": ["type"],
-    "body": ["file_name"],
+    "body": ["file_name", "delivery"],
     "download": true
   },
   {
