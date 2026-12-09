@@ -92,8 +92,8 @@ export function loadOperations(catalogRoot, policy) {
   if (policy.scopes.tenant.includes(sendScope)) {
     sendScopes.tenant = [[sendScope]];
     sendInputs.tenant = {
-      description: 'Send one uploaded image_key or file_key as the bot to the authorized Feishu account.',
-      query: [], body: ['image_key', 'file_key'],
+      description: 'Send as the bot to the bound Feishu account. For text use msg_type=text and text; for cards use msg_type=interactive and content. Reuse uuid on retry. For attachments pass one image_key or file_key.',
+      query: [], body: ['msg_type', 'text', 'content', 'uuid', 'image_key', 'file_key'],
     };
   }
   if (Object.keys(sendScopes).length) {
@@ -114,44 +114,6 @@ export function loadOperations(catalogRoot, policy) {
   return result;
 }
 
-export function checkOperation(operations, name, identity, mutates, granted) {
-  const operation = operations.get(name);
-  if (!operation || operation.mutates !== mutates) throw new Error('Operation unavailable');
-  const scopeOptions = operation.scopeOptions[identity];
-  if (!scopeOptions || !scopeOptions.some((scopes) => scopes.every((scope) => granted.has(scope)))) {
-    throw new Error('Not permitted for this identity');
-  }
-  return operation;
-}
-
-export function compileInvocation(operation, identity, input) {
-  const path = input.path ?? {};
-  const query = input.query ?? {};
-  const body = input.body ?? {};
-  for (const value of [path, query, body]) {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Expected parameter object');
-  }
-  const route = operation.route.replace(/\{([\w]+)\}/g, (_, name) => {
-    const value = path[name];
-    const format = operation.name === 'sheets.values.get' && name === 'range'
-      ? /^[A-Za-z0-9_-]+(?:![A-Za-z0-9:$]+)?$/ : /^[A-Za-z0-9_.:@-]+$/;
-    if (typeof value !== 'string' || value.length > 256 || !format.test(value)
-        || value === '.' || value === '..') throw new Error(`Invalid path parameter: ${name}`);
-    return encodeURIComponent(value);
-  });
-  if (/[{}]/.test(route)) throw new Error('Unsupported route');
-  for (const field of Object.keys(query)) {
-    if (!Object.hasOwn(operation.parameters, field) || operation.parameters[field].location !== 'query') {
-      throw new Error(`Unexpected query parameter: ${field}`);
-    }
-  }
-  for (const field of Object.keys(body)) {
-    if (!Object.hasOwn(operation.body, field)) throw new Error(`Unexpected body parameter: ${field}`);
-  }
-  return ['api', operation.method, route, '--as', identity === 'tenant' ? 'bot' : 'user',
-    '--format', 'json', '--params', JSON.stringify(query), '--data', JSON.stringify(body)];
-}
-
 export function planUserBatches(policy, operations) {
   const offline = 'offline_access';
   if (!policy.scopes.user.includes(offline)) throw new Error('The user allowlist requires offline_access');
@@ -168,3 +130,5 @@ export function planUserBatches(policy, operations) {
   }
   return batches.map((scopes) => [...scopes]);
 }
+
+export { checkOperation, compileInvocation } from './invocation.mjs';

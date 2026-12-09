@@ -1,0 +1,164 @@
+import { DatabaseSync } from 'node:sqlite';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { d1Grants, encryptedRecords } from './d1-auth.mjs';
+import { apiRequest, invoke } from './feishu-http.mjs';
+import { listActivity, recordActivity } from './activity.mjs';
+import worker from '../dist/server/index.js';
+
+test('D1 serializes refresh, keeps encrypted state, and binds it to the Site user', async () => {
+  const sqlite = new DatabaseSync(':memory:');
+  sqlite.exec(readFileSync(new URL('../drizzle/0000_feishu_oauth.sql', import.meta.url), 'utf8'));
+  const db = { prepare: (sql) => ({ bind: (...args) => ({
+    async first(column) {
+      const row = sqlite.prepare(sql).get(...args);
+      return column ? row?.[column] ?? null : row ?? null;
+    },
+    async run() { return { meta: sqlite.prepare(sql).run(...args) }; },
+  }) }) };
+  const cipher = encryptedRecords('01'.repeat(32));
+  const first = d1Grants(db, 'first', cipher);
+  const second = d1Grants(db, 'second', cipher);
+  let entered;
+  const acquired = new Promise((resolve) => { entered = resolve; });
+  let release;
+  const blocked = new Promise((resolve) => { release = resolve; });
+  const lease = first.leased(async (record) => {
+    entered();
+    await blocked;
+    record.grants[1] = { token: 'test-rotated-secret' };
+    return { record, result: 'saved' };
+  });
+  await acquired;
+  await assert.rejects(first.leased(() => assert.fail('Two workers held the same lease')), /already in progress/);
+  assert.deepEqual(await second.userState(), { grants: {}, pending: {} });
+  release();
+  assert.equal(await lease, 'saved');
+  assert.equal((await first.userState()).grants[1].token, 'test-rotated-secret');
+  const { data } = sqlite.prepare('SELECT data FROM feishu_oauth WHERE viewer = ?').get('first');
+  assert.doesNotMatch(data, /test-rotated-secret/);
+  await assert.rejects(cipher.open(data, 'feishu-oauth:second'));
+  await assert.rejects(first.leased(async () => { throw new Error('upstream unavailable'); }), /upstream unavailable/);
+  assert.equal(await first.leased(async (record) => ({ result: record.grants[1].token })), 'test-rotated-secret');
+  sqlite.close();
+});
+
+test('Site activity retains diagnostics, filters failures, and isolates viewers', async () => {
+  const sqlite = new DatabaseSync(':memory:');
+  sqlite.exec(readFileSync(new URL('../drizzle/0001_site_activity.sql', import.meta.url), 'utf8'));
+  const db = {
+    prepare: (sql) => ({ bind: (...args) => ({ sql, args, all: () => ({ results: sqlite.prepare(sql).all(...args) }) }) }),
+    batch: async (statements) => {
+      for (const { sql, args } of statements) sqlite.prepare(sql).run(...args);
+    },
+  };
+  const details = { stage: 'feishu_upload', http_status: 502, provider_code: 234001, request_id: 'fixture',
+    message: 'private content to omit' };
+  assert.equal(await recordActivity(db, 'owner', 'upload', 'tenant', 'operation_failed', 123, details), true);
+  await recordActivity(db, 'owner', 'read', 'user', 'ok', 11);
+  await recordActivity(db, 'other', 'write', 'user', 'ok', 22);
+
+  const call = (path, viewer) => worker.fetch(new Request('https://private.example' + path, {
+    headers: { 'oai-authenticated-user-id': viewer },
+  }), { DB: db });
+  assert.deepEqual((await listActivity(db, 'owner', false)).map((row) => row.kind), ['read', 'upload']);
+  const failure = (await (await call('/api/activity?result=failed', 'owner')).json()).entries;
+  assert.equal(failure.length, 1);
+  assert.equal(failure[0].provider_code, 234001);
+  assert.doesNotMatch(JSON.stringify(failure), /private content|viewer/);
+  assert.deepEqual((await (await call('/api/activity?result=failed', 'other')).json()).entries, []);
+  assert.match(await (await call('/', 'owner')).text(), /调用日志/);
+  assert.match(await (await call('/settings', 'owner')).text(), /飞书授权/);
+  assert.equal((await worker.fetch(new Request('https://private.example/api/activity'), { DB: db })).status, 401);
+  sqlite.close();
+});
+
+test('HTTP transport fixes host, preserves repeated parameters and separates Feishu errors', async () => {
+  const op = { name: 'example.read', route: '/open-apis/example/{id}', method: 'GET',
+    parameters: { ids: { location: 'query' } }, body: {} };
+  const args = { path: { id: 'doc_1' }, query: { ids: ['a+b', 'a&b'] }, identity: 'user' };
+  const { url, options } = apiRequest(op, args, 'test-token');
+  assert.equal(url.origin, 'https://open.feishu.cn');
+  assert.deepEqual(url.searchParams.getAll('ids'), ['a+b', 'a&b']);
+  assert.equal(options.body, undefined);
+  assert.equal(options.redirect, 'manual');
+  assert.throws(() => apiRequest(op, { ...args, path: { id: '../admin' } }, 'unused'), /Invalid path/);
+  assert.deepEqual(await invoke(op, args, 'unused', async () => Response.json({ code: 0, data: { ok: 1 } })),
+    { ok: true, identity: 'user', data: { ok: 1 } });
+  await assert.rejects(invoke(op, args, 'unused', async () => Response.json({ code: 99991672 })),
+    (error) => error.providerCode === 99991672);
+});
+
+test('built Worker supports discover and blocks unsigned and cross-origin tool calls', async () => {
+  const request = (method, args = {}, headers) => new Request('https://private.example/mcp', {
+    method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: args }),
+  });
+  const discover = await (await worker.fetch(request('server/discover'), {})).json();
+  assert.deepEqual(discover.result.supportedVersions, ['2026-07-28']);
+  const requestList = { name: 'feishu_list_operations', arguments: { prefix: 'im.messages.list', identity: 'user' } };
+  assert.equal((await worker.fetch(request('tools/call', requestList), {})).status, 401);
+  const list = await (await worker.fetch(request('tools/call', requestList, { 'oai-authenticated-user-id': 'owner' }), {})).json();
+  assert.ok(JSON.parse(list.result.content[0].text).operations.some((op) => op.name === 'im.messages.list'));
+  requestList.arguments = { prefix: 'im.messages.', keyword: 'send', identity: 'user' };
+  const search = await (await worker.fetch(request('tools/call', requestList, { 'oai-authenticated-user-id': 'owner' }), {})).json();
+  const send = JSON.parse(search.result.content[0].text).operations.find((op) => op.name === 'im.messages.create');
+  assert.equal(send.method, 'POST');
+  assert.ok(send.body.includes('receive_id'));
+  requestList.arguments = { prefix: 'im.messages.create', identity: 'tenant' };
+  const botList = await (await worker.fetch(request('tools/call', requestList, { 'oai-authenticated-user-id': 'owner' }), {})).json();
+  assert.deepEqual(JSON.parse(botList.result.content[0].text).operations[0].body,
+    ['msg_type', 'text', 'content', 'uuid', 'image_key', 'file_key']);
+  const foreign = new Request('https://private.example/api/oauth/start/1', {
+    method: 'POST', headers: { origin: 'https://foreign.example', 'oai-authenticated-user-id': 'owner' },
+  });
+  assert.equal((await worker.fetch(foreign, {})).status, 403);
+});
+
+test('Drive links preserve downloaded bytes, expire, and stay bound to the Site viewer', async (t) => {
+  const secret = '02'.repeat(32);
+  const cipher = encryptedRecords(secret);
+  const context = 'feishu-oauth:owner';
+  const data = await cipher.seal({ grants: { 1: {
+    token: 'fixture-user-token', scopes: ['drive:file:download'], expires: Date.now() + 600_000,
+  } }, pending: {} }, context);
+  const env = {
+    FEISHU_APP_ID: 'cli_fixture', FEISHU_APP_SECRET: 'test-only', TOKEN_ENCRYPTION_KEY: secret,
+    DB: {
+      prepare: (sql) => ({ bind: (viewer) => ({ first: () => {
+        assert.match(sql, /^SELECT data FROM feishu_oauth/);
+        assert.equal(viewer, 'owner');
+        return data;
+      } }) }),
+      batch: async () => {},
+    },
+  };
+  const bytes = Uint8Array.of(0x25, 0x50, 0x44, 0x46, 0x2d, 0xff, 0x00);
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url.href, 'https://open.feishu.cn/open-apis/drive/v1/files/fixture/download?version=1');
+    assert.equal(options.headers.Authorization, 'Bearer fixture-user-token');
+    return new Response(bytes, { headers: { 'Content-Type': 'application/octet-stream',
+      'Content-Disposition': 'attachment; filename="fixture.pdf"', 'Content-Length': String(bytes.byteLength) } });
+  });
+  const origin = 'https://private.example';
+  const mint = new Request(origin + '/mcp', { method: 'POST', headers: { 'oai-authenticated-user-id': 'owner' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'feishu_read', arguments: {
+      operation: 'drive.files.download', identity: 'user', path: { file_token: 'fixture' }, query: { version: '1' },
+    } } }) });
+  const rpc = await (await worker.fetch(mint, env)).json();
+  const url = new URL(JSON.parse(rpc.result.content[0].text).download_url);
+  const ticket = new URLSearchParams(url.hash.slice(1)).get('download');
+  const post = (viewer, ticket, requestOrigin = origin, fetchSite = 'same-origin') => new Request(origin + '/api/drive-download', {
+    method: 'POST', headers: { 'oai-authenticated-user-id': viewer, origin: requestOrigin, 'sec-fetch-site': fetchSite },
+    body: new URLSearchParams({ ticket }),
+  });
+  const actual = await worker.fetch(post('owner', ticket, 'null'), env);
+  assert.equal(actual.status, 200);
+  assert.match(actual.headers.get('content-disposition'), /fixture\.pdf/);
+  assert.equal(actual.headers.get('content-length'), String(bytes.byteLength));
+  assert.deepEqual(new Uint8Array(await actual.arrayBuffer()), bytes);
+  assert.equal((await worker.fetch(post('other', ticket), env)).status, 400);
+  assert.equal((await worker.fetch(post('owner', ticket, 'https://foreign.example', 'cross-site'), env)).status, 403);
+  const expired = await cipher.seal({ expires: Date.now() - 10 }, 'feishu-download:owner');
+  assert.equal((await worker.fetch(post('owner', expired), env)).status, 410);
+});

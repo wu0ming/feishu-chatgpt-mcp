@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>飞书 MCP · Sites 原生验证</title>
+  <link rel="stylesheet" href="/console.css">
+  <script type="module" src="/console.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <a href="/">回到控制台</a>
+      <h1>飞书 MCP</h1>
+      <p>ChatGPT Sites 直接连接飞书开放平台。</p>
+    </header>
+
+    <section>
+      <h2>连接状态</h2>
+      <div class="status">
+        <div><span>应用身份</span><strong id="tenant">正在检查</strong></div>
+        <div><span>用户身份</span><strong id="user">正在检查</strong></div>
+      </div>
+      <p id="batch-status" role="status"></p>
+      <button id="refresh-status" type="button">重新检查</button>
+    </section>
+
+    <section>
+      <h2>飞书授权</h2>
+      <p>用同一个飞书账号授权。若飞书已发回全部权限，可直接运行验收。某批权限有缺口时，再补该批。</p>
+      <div class="actions">
+        <label>权限批次 <select id="batch"><option value="1">第 1 批</option><option value="2">第 2 批</option></select></label>
+        <button id="start" type="button">生成授权页</button>
+        <button id="complete" type="button">完成验证</button>
+        <button id="refresh-token" type="button">测试续期</button>
+      </div>
+      <a id="authorize" hidden target="_blank" rel="noopener noreferrer">打开飞书授权页</a>
+      <p id="auth-result" role="status"></p>
+    </section>
+
+    <section>
+      <h2>附件上传</h2>
+      <p>图片上限 10 MB，聊天文件上限 30 MB。上传会返回飞书附件键。</p>
+      <form id="upload" class="actions">
+        <label>选择附件 <input id="file" type="file" required></label>
+        <label>上传类型 <select id="kind"><option value="image">图片</option><option value="file">聊天文件</option></select></label>
+        <button type="submit">上传</button>
+      </form>
+      <p id="upload-result" role="status"></p>
+    </section>
+
+    <section aria-labelledby="verify-heading">
+      <h2 id="verify-heading">上线验收</h2>
+      <div class="actions">
+        <button id="verify-read" type="button">测试读取与发送授权</button>
+        <button id="verify-document" type="button">创建并回读测试文档</button>
+        <button id="verify-upload" type="button">测试合成图片和 29 MB 文件</button>
+      </div>
+      <p>读取只显示条数。29 MB 文件由 Sites 生成并上传至飞书。文档测试在你的云空间新建一份文件。</p>
+      <ul id="verify-results" aria-live="polite"></ul>
+      <p id="verify-document-id" role="status"></p>
+    </section>
+
+    <section id="download-section" hidden>
+      <h2>云空间下载</h2>
+      <form method="post" action="/api/drive-download">
+        <input type="hidden" name="ticket" id="ticket">
+        <button type="submit">下载文件</button>
+      </form>
+    </section>
+  </main>
+</body>
+</html>

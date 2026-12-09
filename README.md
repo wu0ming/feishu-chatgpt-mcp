@@ -1,10 +1,19 @@
 # 飞书 MCP for ChatGPT
 
-通过私有 ChatGPT 插件调用飞书，在手机或电脑上查询任务、日历和消息，直接读取和编辑白名单支持的飞书在线文档。Cloud Run 按需启动，无需在电脑上运行中继。
+通过私有 ChatGPT 插件调用飞书，在手机或电脑上查询任务、日历和消息，直接读写白名单支持的飞书资源。
 
-本项目连接中国版飞书，使用一个飞书自建应用和一个仅所有者可访问的 ChatGPT Site。部署需要能发布私有 MCP 的 ChatGPT Sites 账号，以及已启用结算的 Google Cloud 项目。
+**默认部署使用 [ChatGPT Sites 原生版](sites-native/README.md)。** 准备一个中国版飞书自建应用和能发布私有 MCP 的 ChatGPT Sites 账号。Sites Worker 直接调用飞书 HTTP API，D1 保存加密的 OAuth 授权和按账号隔离的调用记录。私有控制台提供联通测试、授权管理、日志和附件直发。
 
-## 架构图
+```mermaid
+flowchart LR
+  A["ChatGPT"] --> B["私有 Sites MCP 与控制台"]
+  B --> C["飞书开放平台"]
+  B --> D["Sites D1"]
+```
+
+下文的 Cloud Run 部署供兼容与回滚使用。
+
+## Cloud Run 兼容版架构
 
 ![飞书 MCP 云端架构图，展示从 ChatGPT 到飞书的调用链、身份授权和按需启动](docs/feishu-mcp-architecture.png)
 
@@ -26,7 +35,8 @@ flowchart LR
 
 | 路径 | 用途 |
 | --- | --- |
-| [backend/](backend/) | Cloud Run 服务、权限校验、OAuth 分批授权与续期、Docker 镜像和测试 |
+| [sites-native/](sites-native/) | Sites Worker、原生 OAuth 存储、控制台和发布测试 |
+| [backend/](backend/) | 两个版本共享的接口目录、权限和消息模块，以及 Cloud Run 兼容服务 |
 | [chatgpt-site/](chatgpt-site/) | 私有 MCP 插件入口、运维控制台和站点配置模板 |
 | [skills/feishu-workflow/](skills/feishu-workflow/) | 飞书工作流 Skill 与场景示例 |
 | [deploy-cloud-run.ps1](deploy-cloud-run.ps1) | 构建并部署后端 |
@@ -90,7 +100,7 @@ flowchart LR
 
 在 ChatGPT 里选中飞书 MCP 并附上源文件。`feishu_upload_image` 处理 PNG、JPG、WebP 和 GIF，单张最多 10 MB。`feishu_upload_file` 处理 HTML、PDF、DOCX、XLSX、PPTX、ZIP、CSV 和 TXT，单个最多 30 MB。两个工具使用 ChatGPT 的 HTTPS 附件引用下载文件，支持 `oaiusercontent.com` 子域名和带单文件只读签名的 Azure Blob 地址。对于使用 `/mnt/data/...` 的旧调用，工具返回附件入参错误和可用的上传方式。
 
-附件上传由飞书应用身份完成。需要让机器人发给自己时，`feishu_write` 使用 `im.messages.create` 和 `tenant` 身份，在 `body` 中传回一个 `image_key` 或 `file_key`。机器人只发给完成当前应用 OAuth 的飞书账号。已部署控制台的实例也可以让用户直接选择设备里的文件。失败响应包含出错阶段、请求编号和可用的飞书状态码，便于对应运行日志。
+附件上传由飞书应用身份完成。机器人消息使用 `feishu_write`、`im.messages.create` 和 `tenant` 身份。文本传 `msg_type: "text"` 和 `text`，卡片传 `msg_type: "interactive"` 和 `content`，图片或文件传一个 `image_key` 或 `file_key`。机器人消息的收件人固定为完成当前应用 OAuth 的飞书账号。同一条文本或卡片消息重试时沿用原 `uuid`。已部署控制台的实例也可以让用户直接选择设备里的文件。失败响应包含出错阶段、请求编号和可用的飞书状态码，便于对应运行日志。
 
 ## 本地验证
 
@@ -108,7 +118,7 @@ node --test chatgpt-site/dashboard.test.mjs
 
 测试校验仓库自带清单的文件摘要、身份权限边界、HTTP 认证和未授权调用。替换清单后，请在 [server.test.mjs](backend/server.test.mjs) 更新对应的预期数量和摘要。官方接口目录由上游清单校验。补充的只读操作同样受权限白名单限制。控制台测试覆盖状态探测、附件转发和活动记录。
 
-## 新环境部署
+## Cloud Run 兼容部署
 
 ### 1. 准备 Google Cloud 和飞书
 

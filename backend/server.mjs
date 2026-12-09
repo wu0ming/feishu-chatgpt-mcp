@@ -7,6 +7,7 @@ import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { checkOperation, compileInvocation, loadOperations, loadScopePolicy, planUserBatches } from './policy.mjs';
 import { downloadTickets, downloadTicketMs, driveDownloadUrl, fileDisposition } from './drive-download.mjs';
+import { listOperations } from './invocation.mjs';
 import { credentialStore } from './credentials.mjs';
 import { initResult, rpcResult, tools } from './protocol.mjs';
 import { ImageMessageError, imageMessages, messageResource, readChatGPTAttachment, readUpload, sendOperation, uploadScope, userMessagePayload } from './image-messages.mjs';
@@ -76,25 +77,6 @@ async function readRequest(req) {
   return JSON.parse(Buffer.concat(parts).toString('utf8'));
 }
 
-function listOperations(args) {
-  const prefix = args.prefix ?? '';
-  const offset = args.offset ?? 0;
-  if (typeof prefix !== 'string' || !Number.isSafeInteger(offset) || offset < 0
-      || (args.identity !== undefined && !['tenant', 'user'].includes(args.identity))) throw new Error('Invalid filters');
-  const matching = [...operations.values()].filter((op) =>
-    op.name.startsWith(prefix) && (!args.identity || Object.hasOwn(op.scopeOptions, args.identity)));
-  return { operations: matching.slice(offset, offset + 15).map((op) => {
-    const selected = args.identity && op.inputsByIdentity?.[args.identity];
-    return {
-      name: op.name, description: selected?.description ?? op.description, identities: Object.keys(op.scopeOptions), risk: op.risk,
-      path: op.route.match(/\{\w+\}/g)?.map((value) => value.slice(1, -1)) ?? [],
-      query: selected?.query ?? Object.keys(op.parameters).filter((name) => op.parameters[name].location === 'query'),
-      body: selected?.body ?? Object.keys(op.body), ...(op.tool ? { tool: op.tool } : {}),
-      ...(!selected && op.inputsByIdentity ? { inputs_by_identity: op.inputsByIdentity } : {}),
-    };
-  }), nextOffset: offset + 15 < matching.length ? offset + 15 : null };
-}
-
 function cliFailure(error) {
   let problem;
   try { problem = JSON.parse(error.stderr).error; } catch { /* No structured diagnostic. */ }
@@ -106,7 +88,7 @@ function cliFailure(error) {
 }
 
 async function callTool(name, args) {
-  if (name === 'feishu_list_operations') return listOperations(args);
+  if (name === 'feishu_list_operations') return listOperations(operations, args);
   const uploadKind = uploadTools.get(name);
   if (uploadKind) return uploadAttachment(uploadKind, () => readChatGPTAttachment(args.file, uploadKind));
   if (name === 'feishu_connection_status') {
