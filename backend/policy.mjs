@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { sendOperation, sendScope, uploadScope } from './image-messages.mjs';
+import { sendOperation, sendScope, uploadScope, userSendScopes } from './image-messages.mjs';
 
 const scopeFormat = /^[a-z][a-z0-9_.:-]+$/;
 const operationFormat = /^[a-z][a-z0-9_.-]+$/;
@@ -79,12 +79,29 @@ export function loadOperations(catalogRoot, policy) {
       parameters: Object.fromEntries(query.map((field) => [field, { location: 'query' }])),
       body: Object.fromEntries(body.map((field) => [field, {}])) });
   }
+  const sendScopes = {};
+  const sendInputs = {};
+  if (userSendScopes.every((scope) => policy.scopes.user.includes(scope))) {
+    sendScopes.user = [userSendScopes];
+    sendInputs.user = {
+      description: 'Send as the authorized user to one explicit recipient. Use text, post, interactive, image, file, audio, media, share_chat or share_user. Reuse uuid when retrying the same message.',
+      query: ['receive_id_type'],
+      body: ['receive_id', 'msg_type', 'text', 'content', 'image_key', 'file_key', 'uuid'],
+    };
+  }
   if (policy.scopes.tenant.includes(sendScope)) {
+    sendScopes.tenant = [[sendScope]];
+    sendInputs.tenant = {
+      description: 'Send one uploaded image_key or file_key as the bot to the authorized Feishu account.',
+      query: [], body: ['image_key', 'file_key'],
+    };
+  }
+  if (Object.keys(sendScopes).length) {
     result.set(sendOperation, {
       name: sendOperation, route: '/open-apis/im/v1/messages', method: 'POST', mutates: true,
-      scopeOptions: { tenant: [[sendScope]] }, risk: 'high-risk-write',
-      description: 'Send an uploaded image_key or file_key as the bot to the authorized Feishu account.',
-      parameters: {}, body: { image_key: { type: 'string' }, file_key: { type: 'string' } },
+      scopeOptions: sendScopes, risk: 'high-risk-write', inputsByIdentity: sendInputs,
+      description: 'Send using the explicitly selected identity. Check inputs_by_identity for its recipient and content fields.',
+      parameters: {}, body: {},
     });
   }
   if (policy.scopes.tenant.includes(uploadScope)) {

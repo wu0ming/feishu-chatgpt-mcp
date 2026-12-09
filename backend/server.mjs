@@ -9,7 +9,7 @@ import { checkOperation, compileInvocation, loadOperations, loadScopePolicy, pla
 import { downloadTickets, downloadTicketMs, driveDownloadUrl, fileDisposition } from './drive-download.mjs';
 import { credentialStore } from './credentials.mjs';
 import { initResult, rpcResult, tools } from './protocol.mjs';
-import { ImageMessageError, imageMessages, messageResource, readChatGPTAttachment, readUpload, sendOperation, uploadScope } from './image-messages.mjs';
+import { ImageMessageError, imageMessages, messageResource, readChatGPTAttachment, readUpload, sendOperation, uploadScope, userMessagePayload } from './image-messages.mjs';
 
 const exec = promisify(execFile);
 const here = (name) => fileURLToPath(new URL(name, import.meta.url));
@@ -38,11 +38,11 @@ async function uploadAttachment(kind, read) {
   try { return await images.upload(await read(), kind); } finally { inflightUploads--; }
 }
 
-function reportAttachmentFailure(error, id) {
+function reportAttachmentFailure(error, id, event = 'attachment_failure') {
   const problem = error instanceof ImageMessageError ? error : new ImageMessageError(500, 'Unexpected attachment processing error', 'server');
   const details = problem.details(id);
   const { stage, http_status, upstream_http_status, provider_code, request_id, input_reason, origin_family } = details;
-  console.warn(JSON.stringify({ severity: 'WARNING', event: 'attachment_failure', stage, http_status, upstream_http_status, provider_code, request_id, input_reason, origin_family }));
+  console.warn(JSON.stringify({ severity: 'WARNING', event, stage, http_status, upstream_http_status, provider_code, request_id, input_reason, origin_family }));
   return details;
 }
 const admin = new Map([['/admin/audit', credentials.audit], ['/admin/status', credentials.status]]);
@@ -83,12 +83,16 @@ function listOperations(args) {
       || (args.identity !== undefined && !['tenant', 'user'].includes(args.identity))) throw new Error('Invalid filters');
   const matching = [...operations.values()].filter((op) =>
     op.name.startsWith(prefix) && (!args.identity || Object.hasOwn(op.scopeOptions, args.identity)));
-  return { operations: matching.slice(offset, offset + 15).map((op) => ({
-    name: op.name, description: op.description, identities: Object.keys(op.scopeOptions), risk: op.risk,
-    path: op.route.match(/\{\w+\}/g)?.map((value) => value.slice(1, -1)) ?? [],
-    query: Object.keys(op.parameters).filter((name) => op.parameters[name].location === 'query'),
-    body: Object.keys(op.body), ...(op.tool ? { tool: op.tool } : {}),
-  })), nextOffset: offset + 15 < matching.length ? offset + 15 : null };
+  return { operations: matching.slice(offset, offset + 15).map((op) => {
+    const selected = args.identity && op.inputsByIdentity?.[args.identity];
+    return {
+      name: op.name, description: selected?.description ?? op.description, identities: Object.keys(op.scopeOptions), risk: op.risk,
+      path: op.route.match(/\{\w+\}/g)?.map((value) => value.slice(1, -1)) ?? [],
+      query: selected?.query ?? Object.keys(op.parameters).filter((name) => op.parameters[name].location === 'query'),
+      body: selected?.body ?? Object.keys(op.body), ...(op.tool ? { tool: op.tool } : {}),
+      ...(!selected && op.inputsByIdentity ? { inputs_by_identity: op.inputsByIdentity } : {}),
+    };
+  }), nextOffset: offset + 15 < matching.length ? offset + 15 : null };
 }
 
 function cliFailure(error) {
@@ -122,12 +126,12 @@ async function callTool(name, args) {
   const attachmentOperation = operations.get(args.operation);
   if (attachmentOperation?.tool || args.operation === sendOperation) {
     try { checkOperation(operations, args.operation, args.identity, mutates, ceiling); } catch {
-      throw new ImageMessageError(403, 'This attachment operation requires the authorized tenant identity', 'authorize');
+      throw new ImageMessageError(403, 'Use the write tool and an identity authorized for this operation', 'authorize');
     }
     if (attachmentOperation?.tool) {
       throw new ImageMessageError(400, `Call ${attachmentOperation.tool} with a real ChatGPT attachment. A /mnt/data path or filename does not carry file bytes. You can also select the file in the private Site`, 'attachment_input');
     }
-    return images.send(messageResource(args));
+    return args.identity === 'user' ? images.sendAsUser(userMessagePayload(args)) : images.send(messageResource(args));
   }
   const operation = checkOperation(operations, args.operation, args.identity, mutates, ceiling);
   const command = compileInvocation(operation, args.identity, args);
@@ -276,7 +280,8 @@ const server = createServer(async (req, res) => {
         } catch (error) {
           const media = uploadTools.has(request.params?.name) || args.operation === sendOperation || operations.get(args.operation)?.tool;
           if (media) {
-            const details = reportAttachmentFailure(error, requestId);
+            const event = args.operation === sendOperation && args.identity === 'user' ? 'user_message_failure' : undefined;
+            const details = reportAttachmentFailure(error, requestId, event);
             return respond({ isError: true, structuredContent: { error: details },
               content: [{ type: 'text', text: JSON.stringify(details) }] });
           }

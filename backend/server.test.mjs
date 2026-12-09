@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { checkOperation, compileInvocation, loadOperations, loadScopePolicy, planUserBatches } from './policy.mjs';
 import { downloadTickets, driveDownloadUrl, fileDisposition } from './drive-download.mjs';
-import { imageLimit, imageMessages, messageResource, readChatGPTAttachment, readUpload } from './image-messages.mjs';
+import { imageLimit, imageMessages, messageResource, readChatGPTAttachment, readUpload, userMessagePayload, userSendScopes } from './image-messages.mjs';
 
 const policy = loadScopePolicy(new URL('scope-allowlist.json', import.meta.url));
 const operations = loadOperations(fileURLToPath(new URL('catalog/', import.meta.url)), policy);
@@ -26,7 +26,11 @@ test('original permissions and identity boundaries', () => {
   assert.ok(operation);
   assert.ok(operations.get('im.messages.create'));
   assert.equal(operations.get('im.files.create').tool, 'feishu_upload_file');
-  assert.throws(() => checkOperation(operations, 'im.messages.create', 'user', true, new Set(policy.scopes.user)));
+  const userSend = checkOperation(operations, 'im.messages.create', 'user', true, new Set(policy.scopes.user));
+  assert.deepEqual(userSend.scopeOptions.user, [userSendScopes]);
+  assert.throws(() => checkOperation(operations, 'im.messages.create', 'user', true, new Set(['im:message'])));
+  assert.throws(() => checkOperation(operations, 'im.messages.create', 'user', true, new Set(['im:message.send_as_user'])));
+  assert.throws(() => checkOperation(operations, 'contact.users.search', 'tenant', false, new Set(policy.scopes.tenant)));
   const authorized = checkOperation(operations, operation.name, 'user', false, new Set(policy.scopes.user));
   assert.throws(() => checkOperation(operations, operation.name, 'user', false, new Set()));
   assert.throws(() => checkOperation(operations, operation.name, 'user', true, new Set(policy.scopes.user)));
@@ -96,6 +100,58 @@ test('Drive download tickets are authenticated, opaque and expire within the exp
   assert.throws(() => signer.open(ticket), /expired/);
 });
 
+test('user sends use a user token, preserve recipient and type, and never retry as the bot', async () => {
+  const requests = [];
+  const credential = { token: 'user_fixture', scopes: new Set(userSendScopes) };
+  let rejected = false;
+  const sender = imageMessages({
+    get: async (identity, options) => {
+      assert.equal(identity, 'user');
+      assert.deepEqual(options, [userSendScopes]);
+      return credential;
+    },
+    ownerOpenId: () => assert.fail('User send must use the selected recipient'),
+  }, async (url, options) => {
+    assert.equal(options.headers.Authorization, 'Bearer user_fixture');
+    assert.equal(options.redirect, 'error');
+    const body = JSON.parse(options.body);
+    requests.push({ url, body, content: JSON.parse(body.content) });
+    return rejected
+      ? Response.json({ code: 230027, msg: 'Test private contents' }, { status: 400 })
+      : Response.json({ code: 0, data: { message_id: 'om_fixture_receipt' } });
+  });
+  const text = '  你好，第一行\n第二行 ';
+  const card = { schema: '2.0', body: { elements: [{ tag: 'markdown', content: 'card test' }] } };
+  for (const [type, receive_id_type, receive_id, content] of [
+    ['text', 'open_id', 'ou_fixture_coworker', { text }],
+    ['post', 'chat_id', 'oc_fixture_group', { zh_cn: { content: [[{ tag: 'text', text }]] } }],
+    ['interactive', 'chat_id', 'oc_fixture_group', card],
+    ['file', 'open_id', 'ou_fixture_coworker', { file_key: 'file_v2_fixture' }],
+    ['image', 'open_id', 'ou_fixture_coworker', { image_key: 'img_v3_fixture' }],
+  ]) {
+    const q = { query: { receive_id_type }, body: { receive_id, msg_type: type, content, uuid: 'user-intent-1' } };
+    const receipt = await sender.sendAsUser(userMessagePayload(q));
+    assert.deepEqual(receipt, { sent: true, identity: 'user', message_id: 'om_fixture_receipt', uuid: 'user-intent-1' });
+    assert.deepEqual(requests.at(-1), { url: `https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=${receive_id_type}`,
+      content, body: { receive_id, msg_type: type, content: JSON.stringify(content), uuid: 'user-intent-1' } });
+  }
+  rejected = true;
+  const target = { query: { receive_id_type: 'open_id' }, body: { receive_id: 'ou_fixture_coworker', text, uuid: 'one-attempt' } };
+  await assert.rejects(sender.sendAsUser(userMessagePayload(target)), (error) => {
+    assert.equal(error.upstream.provider_code, 230027);
+    assert.equal(error.upstream.uuid, 'one-attempt');
+    assert.equal(error.upstream.provider_message, undefined);
+    return true;
+  });
+  assert.equal(requests.length, 6);
+  assert.throws(() => userMessagePayload({ ...target, query: { receive_id_type: 'chat_id' } }), /recipient ID/);
+  assert.throws(() => userMessagePayload({ ...target, body: { ...target.body, msg_type: 'system' } }), /type/);
+  assert.throws(() => userMessagePayload({ ...target, body: { ...target.body, content: { text } } }), /exactly one/);
+  assert.throws(() => userMessagePayload({ ...target, body: { ...target.body, msg_type: 'interactive', text: undefined } }));
+  assert.equal((await readUpload([Buffer.from('a,b\n1,2')], undefined, 'file', 'record.csv')).fileType, 'stream');
+  assert.equal((await readUpload([Buffer.from('504b0304776f72642f646f63756d656e742e786d6c', 'hex')], undefined, 'file', 'record.docx')).fileType, 'doc');
+});
+
 test('HTTP authentication and early permission rejection', async (t) => {
   const socket = createServer().listen(0, '127.0.0.1');
   await once(socket, 'listening');
@@ -146,6 +202,17 @@ test('HTTP authentication and early permission rejection', async (t) => {
   assert.equal(badPath.result.structuredContent.error.stage, 'attachment_input');
   assert.match(badPath.result.structuredContent.error.message, /feishu_upload_image/);
   assert.doesNotMatch(JSON.stringify(badPath), /private\.png/);
+  const userSendList = await (await send('tools/call', { name: 'feishu_list_operations',
+    arguments: { prefix: 'im.messages.create', identity: 'user' } })).json();
+  const sendOperation = JSON.parse(userSendList.result.content[0].text).operations[0];
+  assert.deepEqual(sendOperation.query, ['receive_id_type']);
+  assert.ok(sendOperation.body.includes('content'));
+  const invalidUserSend = await (await send('tools/call', { name: 'feishu_write', arguments: {
+    identity: 'user', operation: 'im.messages.create', query: { receive_id_type: 'open_id' },
+    body: { receive_id: 'oc_invalid_for_open_id', text: 'private fixture' },
+  } })).json();
+  assert.equal(invalidUserSend.result.structuredContent.error.http_status, 400);
+  assert.doesNotMatch(JSON.stringify(invalidUserSend), /private fixture/);
   const sendElsewhere = await (await send('tools/call', { name: 'feishu_write', arguments: {
     identity: 'tenant', operation: 'im.messages.create', body: { image_key: 'img_v3_fixture', receive_id: 'ou_elsewhere' },
   } })).json();

@@ -56,7 +56,7 @@ flowchart LR
 
 | 场景 | 可用操作 |
 | --- | --- |
-| 查私聊、群聊与话题 | `im.chats.list`、`im.chats.search` 定位会话，`im.messages.list` 读会话历史和话题回复。用 `im.messages.search` 搜消息，再按 ID 回读正文 |
+| 查私聊、群聊与话题 | `contact.users.search` 定位联系人，`im.chat_p2p.batch_query` 找到与其的一对一会话。用 `im.chats.list`、`im.chats.search` 定位会话，`im.messages.list` 读会话历史和话题回复。用 `im.messages.search` 搜消息，再按 ID 回读正文 |
 | 查飞书妙记 | `minutes.minutes.search` 查妙记和跳转入口，`minutes.minutes.artifacts` 读已生成的逐字稿、关键词、摘要、章节和待办 |
 | 查历史会议与纪要 | `vc.meetings.search` 搜已结束的会议。已有纪要 ID 时，可用 `vc.notes.get`、`vc.notes.unified_transcript` 读取 |
 
@@ -82,11 +82,15 @@ flowchart LR
 
 下载需要飞书授予当前身份的资源权限。服务端目录提供文件与素材下载，以及创建导出任务、查询结果和下载产物。文件夹整体打包与思维笔记原格式导出可在飞书客户端操作。[导出和下载调用顺序](skills/feishu-workflow/references/workflows.md#下载云空间文件和导出在线文档)
 
+## 以用户身份发送消息
+
+使用 `feishu_write` 调用 `im.messages.create`，指定 `identity: "user"`。个人用确认后的 `open_id`，群聊用 `chat_id`，按对应类型设置 `query.receive_id_type`。传 `body.receive_id` 和要发送的文本、富文本、卡片 JSON 或聊天附件键。飞书按授权用户与目标会话的权限校验发送，检查返回的 `message_id` 作为回执。同一笔发送重试时使用原 `uuid`。[消息与私聊工作流](skills/feishu-workflow/references/workflows.md#以我的身份发送消息卡片或附件)
+
 ## 发送附件
 
-在 ChatGPT 里选中飞书 MCP 并附上源文件。`feishu_upload_image` 处理 PNG、JPG、WebP 和 GIF，单张最多 10 MB。`feishu_upload_file` 处理 HTML、PDF 和 PPTX，单个最多 30 MB。两个工具使用 ChatGPT 的 HTTPS 附件引用下载文件，支持 `oaiusercontent.com` 子域名和带单文件只读签名的 Azure Blob 地址。对于使用 `/mnt/data/...` 的旧调用，工具返回附件入参错误和可用的上传方式。
+在 ChatGPT 里选中飞书 MCP 并附上源文件。`feishu_upload_image` 处理 PNG、JPG、WebP 和 GIF，单张最多 10 MB。`feishu_upload_file` 处理 HTML、PDF、DOCX、XLSX、PPTX、ZIP、CSV 和 TXT，单个最多 30 MB。两个工具使用 ChatGPT 的 HTTPS 附件引用下载文件，支持 `oaiusercontent.com` 子域名和带单文件只读签名的 Azure Blob 地址。对于使用 `/mnt/data/...` 的旧调用，工具返回附件入参错误和可用的上传方式。
 
-需要发送时，`feishu_write` 使用 `im.messages.create` 和 `tenant` 身份，在 `body` 中传回一个 `image_key` 或 `file_key`。机器人只发给完成当前应用 OAuth 的飞书账号。已部署控制台的实例也可以让用户直接选择设备里的文件。失败响应包含出错阶段、请求编号和可用的飞书状态码，便于对应运行日志。
+附件上传由飞书应用身份完成。需要让机器人发给自己时，`feishu_write` 使用 `im.messages.create` 和 `tenant` 身份，在 `body` 中传回一个 `image_key` 或 `file_key`。机器人只发给完成当前应用 OAuth 的飞书账号。已部署控制台的实例也可以让用户直接选择设备里的文件。失败响应包含出错阶段、请求编号和可用的飞书状态码，便于对应运行日志。
 
 ## 本地验证
 

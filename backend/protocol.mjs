@@ -2,7 +2,7 @@ const emptyObject = { type: 'object', additionalProperties: false, properties: {
 const instructions = [
   '使用 feishu_list_operations 确认当前可用操作、身份和字段。个人飞书数据用 user，应用资源用 tenant，并先核对目录支持的身份。',
   '写入前核对用户授权和具体目标。更新已有资源时先读当前内容，只修改用户指定的字段。',
-  '图片或文件先通过专用工具上传，取得 image_key 或 file_key 后，用 tenant 身份执行 im.messages.create，收件人为已绑定账号。',
+  '代用户发消息时，先明确收件人及内容并取得授权，再使用 feishu_write 和 user。图片或文件先通过专用工具上传取得 image_key 或 file_key，机器人发送附件时只能发给绑定账号。',
   '按接口实际分页字段读取。写入超时或结果不明确时先查询目标状态或回执，确认执行结果后再决定是否重试。',
 ].join(' ');
 const identity = { type: 'string', enum: ['user', 'tenant'], description: 'Choose the Feishu identity explicitly.' };
@@ -34,9 +34,9 @@ export const tools = [
   { name: 'feishu_write', description: 'Run a known Feishu operation that modifies data. Only call after the user authorizes the specific operation and target.',
     inputSchema: invocation, annotations: { readOnlyHint: false, openWorldHint: true, destructiveHint: true, idempotentHint: false } },
   attachedFileTool('feishu_upload_image', 'Upload a Feishu message image',
-    'Use this tool for im.images.create. Pass the actual PNG, JPEG, WebP or GIF attachment via file. Do not supply a /mnt/data path or invent a download URL. Returns image_key. To send after user authorization, call feishu_write with im.messages.create, tenant and body.image_key. If the attachment is unavailable, use the private Site.'),
+    'Use this tool for im.images.create. Pass the actual PNG, JPEG, WebP or GIF attachment via file. Do not supply a /mnt/data path or invent a download URL. Returns image_key. To send after authorization, use im.messages.create with user, the chosen recipient, and msg_type=image, or tenant with only body.image_key to send to the bound account. If the attachment is unavailable, use the private Site.'),
   attachedFileTool('feishu_upload_file', 'Upload a Feishu message file',
-    'Use this tool for im.files.create. Pass the actual HTML, PDF or PPTX attachment via file. Do not supply a /mnt/data path or invent a download URL. Returns file_key. To send after user authorization, use feishu_write with im.messages.create, tenant and body.file_key. If the attachment is unavailable, use the private Site.'),
+    'Use this tool for im.files.create. Pass the actual HTML, PDF, DOCX, XLSX, PPTX, ZIP, CSV or TXT attachment via file. Do not supply a /mnt/data path or invent a download URL. Returns file_key. To send after authorization, use im.messages.create with user, the chosen recipient, and msg_type=file, or tenant with only body.file_key to send to the bound account. If the attachment is unavailable, use the private Site.'),
   { name: 'feishu_connection_status', description: 'Check which Feishu identities have usable credentials.',
     inputSchema: emptyObject, annotations: { readOnlyHint: true, openWorldHint: true, destructiveHint: false } },
 ];

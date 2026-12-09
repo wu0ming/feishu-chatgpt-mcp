@@ -45,7 +45,7 @@
 
 ## 读取指定聊天过去三天的讨论
 
-1. 用 `user` 身份，查 `im.chats.list` 或 `im.chats.search`，取得对应 `chat_id`。已知对方的用户 ID 时，可先用 `im.chat_p2p.batch_query` 解析已有私聊。
+1. 用 `user` 身份。读取与某个人的私聊时，先调用 `contact.users.search`，传 `query.query` 查人并确认其 `open_id`。再调用 `im.chat_p2p.batch_query`，传 `query.chatter_id_type: "open_id"` 和 `body.chatter_ids: [对方的 open_id]`，用返回的一对一 `chat_id`。读取群聊时，用 `im.chats.list` 或 `im.chats.search` 定位明确的群。
 2. 调用 `im.messages.list`，设置 `query.container_id_type` 为 `chat`、`query.container_id` 为该 `chat_id`，用 Unix 秒传 `start_time` 和 `end_time`。读取话题回复时用 `thread` 和实际 `thread_id`。继续拉取时沿用原筛选条件与返回的分页标记。
 3. 用户给出关键词时，先调用 `im.messages.search`，把关键词放在 `body.query`。需要命中消息正文时，用 `im.messages.get` 或 `im.messages.mget` 回读并按上下文整理。
 
@@ -63,6 +63,27 @@
 3. 导出在线文档用 `drive.export_tasks.create`，在请求体放文件 token、`type` 和 `file_extension`。导出 CSV 时传工作表或数据表 ID 作为 `sub_id`。新版飞书文档支持 DOCX、PDF。Markdown 用 `drive.documents.markdown` 直接生成下载链接，旧版文档支持 DOCX、PDF，电子表格支持 XLSX、CSV，多维表格支持 XLSX、CSV、BASE，飞书幻灯片支持 PPTX、PDF。具体结果由飞书返回。
 4. 用 `drive.export_tasks.get` 核验任务，`path.ticket` 传任务 ID，`query.token` 传原文档 token。任务处理中保留同一任务 ID，等待后查询，避免重复创建。任务返回 `job_status = 0` 和产物 `file_token` 时调用 `drive.export_tasks.download`，优先使用返回的文件名。文件产物在飞书端有时限。
 5. 给用户提供工具返回的实际 `download_url`。用户在同一 ChatGPT 账号登录私有 Site，点「下载文件」。过期时重新生成相应链接，导出产物过期时则重新导出。文件夹打包、思维笔记原格式导出等没有对应的当前服务端操作时，可给飞书原页面，并明确支持的范围。
+
+## 以我的身份发送消息、卡片或附件
+
+1. 核对用户是否明确要求发送以及目标。只有人名时，用 `contact.users.search` 查到个人 `open_id`，按需核对同名候选。只有群名时，用 `im.chats.search` 定位具体群 `chat_id`。用户指定某个人时，按人与群的区分选 ID。
+2. 调用 `feishu_write`，使用以下参数。群聊把 `receive_id_type` 改为 `chat_id`，并传对应群 ID。
+
+   ```json
+   {
+     "identity": "user",
+     "operation": "im.messages.create",
+     "query": { "receive_id_type": "open_id" },
+     "body": {
+       "receive_id": "ou_recipient_example",
+       "msg_type": "text",
+       "text": "这里填写用户授权发送的正文",
+       "uuid": "example-use-a-fresh-uuid"
+     }
+   }
+   ```
+3. 发富文本时用 `msg_type: "post"`，在 `body.content` 传飞书富文本 JSON。发卡片时用 `msg_type: "interactive"`，在 `body.content` 传卡片 JSON 或当前应用可用的卡片模板参数。图片和文件通过 `feishu_upload_image` 或 `feishu_upload_file` 上传，上传由应用身份完成。实际发送时仍使用 `identity: "user"`，设置 `msg_type: "image"` 或 `"file"`，传 `body.image_key` 或 `body.file_key`。飞书会检查会话权限和素材归属。
+4. 给每次有意的新发送生成一个新 `uuid`。超时后优先检查目标会话，重试同一次发送时使用原来的 `uuid`。确认返回 `sent: true` 和 `message_id` 后再报告发出。用户身份发送失败时给出飞书错误码和相应限制。
 
 ## 把一张实际图片发到我的飞书
 

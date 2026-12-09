@@ -1,7 +1,8 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 export const uploadScope = 'im:resource';
 export const sendScope = 'im:message:send_as_bot';
+export const userSendScopes = ['im:message', 'im:message.send_as_user'];
 export const sendOperation = 'im.messages.create';
 export const imageLimit = 10_000_000;
 export const fileLimit = 30_000_000;
@@ -65,16 +66,32 @@ const documentTypes = {
   html: { mime: 'text/html', type: 'stream' },
   pdf: { mime: 'application/pdf', type: 'pdf' },
   pptx: { mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', type: 'ppt' },
+  docx: { mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', type: 'doc' },
+  xlsx: { mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', type: 'xls' },
+  zip: { mime: 'application/zip', type: 'stream' },
+  csv: { mime: 'text/csv', type: 'stream' },
+  txt: { mime: 'text/plain', type: 'stream' },
 };
 
 function identifyFile(bytes, name, mime) {
   const isPdf = bytes.subarray(0, 5).toString('ascii') === '%PDF-';
-  const isPptx = bytes.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 3, 4])) && bytes.includes('ppt/presentation.xml');
+  const isZip = bytes.length >= 4 && [0x04034b50, 0x06054b50].includes(bytes.readUInt32LE());
   const isHtml = /^\uFEFF?\s*(?:<!doctype\s+html\b|<!--|<[a-z][\w-]*[\s>/])/i.test(bytes.toString('utf8', 0, 4096)) && !bytes.includes(0);
   const extension = name?.match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase();
   const expected = extension === 'htm' ? 'html' : extension;
-  const actual = isPdf ? 'pdf' : isPptx ? 'pptx' : isHtml ? 'html' : null;
-  if (!actual || (expected && expected !== actual)) throw new ImageMessageError(415, 'Choose an HTML, PDF or PPTX file with matching file contents');
+  let actual;
+  if (isPdf) actual = 'pdf';
+  else if (isZip) {
+    if (expected === 'zip') actual = 'zip';
+    else if (bytes.includes('ppt/presentation.xml')) actual = 'pptx';
+    else if (bytes.includes('word/document.xml')) actual = 'docx';
+    else if (bytes.includes('xl/workbook.xml')) actual = 'xlsx';
+    else actual = 'zip';
+  } else if (isHtml) actual = 'html';
+  else if (['csv', 'txt'].includes(expected) && !bytes.includes(0)) actual = expected;
+  if (!actual || (expected && expected !== actual)) {
+    throw new ImageMessageError(415, 'Choose HTML, PDF, Office (DOCX, XLSX, PPTX), ZIP, CSV or TXT with matching file contents');
+  }
   const type = documentTypes[actual];
   if (mime && mime !== 'application/octet-stream' && Object.values(documentTypes).some((entry) => entry.mime === mime) && mime !== type.mime) {
     throw new ImageMessageError(415, 'The file media type does not match its contents');
@@ -156,8 +173,60 @@ export function messageResource(args) {
   return { field, key: args.body[field], type: field === 'image_key' ? 'image' : 'file' };
 }
 
+const recipientPatterns = {
+  open_id: /^ou_[A-Za-z0-9_-]{1,128}$/,
+  chat_id: /^oc_[A-Za-z0-9_-]{1,128}$/,
+  union_id: /^on_[A-Za-z0-9_-]{1,128}$/,
+  user_id: /^[A-Za-z0-9_-]{1,128}$/,
+  email: /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/,
+};
+const userMessageTypes = new Set(['text', 'post', 'interactive', 'image', 'file', 'audio', 'media', 'share_chat', 'share_user']);
+const userBodyFields = new Set(['receive_id', 'msg_type', 'text', 'content', 'image_key', 'file_key', 'uuid']);
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+export function userMessagePayload({ path = {}, query = {}, body }) {
+  const fail = (message) => { throw new ImageMessageError(400, message); };
+  if (!isObject(path) || Object.keys(path).length || !isObject(query)
+      || Object.keys(query).some((field) => field !== 'receive_id_type')
+      || !isObject(body) || Object.keys(body).some((field) => !userBodyFields.has(field))) {
+    return fail('Use the user message fields for im.messages.create');
+  }
+  const { receive_id_type: recipientType } = query;
+  const { receive_id, msg_type = 'text', uuid = randomUUID() } = body;
+  if (!Object.hasOwn(recipientPatterns, recipientType) || typeof receive_id !== 'string' || receive_id.length > 254
+      || !recipientPatterns[recipientType].test(receive_id)) return fail('Supply one explicit recipient ID and its matching receive_id_type');
+  if (!userMessageTypes.has(msg_type)) return fail('Unsupported user message type');
+  if (typeof uuid !== 'string' || !/^[A-Za-z0-9_-]{1,50}$/.test(uuid)) return fail('Use a valid uuid of at most 50 characters');
+  const entries = ['text', 'content', 'image_key', 'file_key'].filter((field) => Object.hasOwn(body, field));
+  if (entries.length !== 1) return fail('Provide exactly one text, content, image_key or file_key field');
+  const field = entries[0];
+  let content = { [field]: body[field] };
+  if (field === 'content') {
+    try { content = typeof body.content === 'string' ? JSON.parse(body.content) : body.content; }
+    catch { return fail('Message content must be a JSON object'); }
+  } else if (field === 'text' ? msg_type !== 'text' : field === 'image_key' ? msg_type !== 'image' : msg_type !== 'file') {
+    return fail('The supplied input field does not match msg_type');
+  }
+  if (!isObject(content) || !Object.keys(content).length) return fail('Message content must be a nonempty JSON object');
+  if (msg_type === 'text' && (Object.keys(content).length !== 1 || typeof content.text !== 'string' || !content.text.trim())) {
+    return fail('Text content must contain one nonempty text field');
+  }
+  const keyField = msg_type === 'image' ? 'image_key' : ['file', 'audio', 'media'].includes(msg_type) ? 'file_key' : null;
+  if (keyField && (typeof content[keyField] !== 'string' || !keyPatterns[keyField].test(content[keyField]))) {
+    return fail('Supply an uploaded message attachment key for this message type');
+  }
+  if (['image', 'file'].includes(msg_type) && Object.keys(content).length !== 1) {
+    return fail('Provide only the uploaded key for an image or file message');
+  }
+  const requestBody = JSON.stringify({ receive_id, msg_type, content: JSON.stringify(content), uuid });
+  if (Buffer.byteLength(requestBody) > (['post', 'interactive'].includes(msg_type) ? 30_000 : 150_000)) {
+    return fail('Message exceeds the Feishu size limit for this type');
+  }
+  return { recipientType, requestBody, uuid };
+}
+
 export function imageMessages(credentials, request = fetch) {
-  async function feishu(path, token, body, mime, stage) {
+  async function feishu(path, token, body, mime, stage, includeProviderMessage = true) {
     const headers = { Authorization: `Bearer ${token}` };
     if (mime) headers['Content-Type'] = mime;
     let response;
@@ -172,7 +241,7 @@ export function imageMessages(credentials, request = fetch) {
     if (response.ok && result?.code === 0) return result.data;
     const provider = { upstream_http_status: response.status };
     if (Number.isSafeInteger(result?.code)) provider.provider_code = result.code;
-    if (typeof result?.msg === 'string') {
+    if (includeProviderMessage && typeof result?.msg === 'string') {
       provider.provider_message = result.msg.replaceAll(token, '[redacted]')
         .replace(/https?:\/\/\S+|Bearer\s+\S+|[\w.+-]+@[\w.-]+|[\w-]{26,}/gi, '[redacted]')
         .replace(/[\r\n\t\u0000-\u001f]/g, ' ').slice(0, 240);
@@ -205,6 +274,25 @@ export function imageMessages(credentials, request = fetch) {
         throw new ImageMessageError(502, 'Feishu did not return the upload key', 'feishu_upload', { upstream_http_status: 200, provider_code: 0 });
       }
       return { [field]: data[field] };
+    },
+    async sendAsUser({ recipientType, requestBody, uuid }) {
+      const grant = await credentials.get('user', [userSendScopes]).catch(() => {
+        throw new ImageMessageError(503, 'Unable to obtain or verify the Feishu user credential', 'authorize');
+      });
+      if (!userSendScopes.every((scope) => grant.scopes.has(scope))) {
+        throw new ImageMessageError(403, 'Feishu user message sending requires both user message scopes', 'authorize');
+      }
+      try {
+        const data = await feishu('/messages?receive_id_type=' + recipientType, grant.token, requestBody,
+          'application/json', 'feishu_send', false);
+        if (typeof data?.message_id !== 'string' || !/^om_[A-Za-z0-9_]{1,128}$/.test(data.message_id)) {
+          throw new ImageMessageError(502, 'Feishu did not return a message ID', 'feishu_send', { upstream_http_status: 200, provider_code: 0 });
+        }
+        return { sent: true, identity: 'user', message_id: data.message_id, uuid };
+      } catch (error) {
+        if (error instanceof ImageMessageError) error.upstream.uuid = uuid;
+        throw error;
+      }
     },
     async send({ field, key, type }) {
       const token = await requireGrant(sendScope);

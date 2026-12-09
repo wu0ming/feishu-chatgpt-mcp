@@ -8,7 +8,7 @@ const retentionMs = 30 * 86_400_000;
 const headers = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' };
 const dashboardJson = (data, status = 200) => Response.json(data, { status, headers });
 const imageMime = /^(?:image\/(?:png|jpeg|webp|gif)|application\/octet-stream)$/;
-const documentMime = /^(?:text\/html|application\/(?:pdf|octet-stream|vnd\.openxmlformats-officedocument\.presentationml\.presentation))$/;
+const documentMime = /^(?:text\/(?:html|plain|csv)|application\/(?:pdf|zip|x-zip-compressed|octet-stream|vnd\.openxmlformats-officedocument\.(?:presentationml\.presentation|wordprocessingml\.document|spreadsheetml\.sheet)))$/;
 const attachmentKeys = { image_key: /^img_[A-Za-z0-9_-]{1,192}$/, file_key: /^file_[A-Za-z0-9_-]{1,192}$/ };
 const transferStages = new Set(['site_relay', 'attachment_input', 'attachment_download', 'receive_bytes', 'validation',
   'authorize', 'recipient', 'feishu_upload', 'feishu_send', 'server']);

@@ -181,7 +181,7 @@ async function sendImageRequest(path, body, contentType, name) {
 
 imageInput.addEventListener('change', () => {
   imageItems = [...imageInput.files].map((file) => {
-    const document = /\.(?:html?|pdf|pptx)$/i.test(file.name);
+    const document = /\.(?:html?|pdf|docx|xlsx|pptx|zip|csv|txt)$/i.test(file.name);
     const supported = document || /\.(?:png|jpe?g|webp|gif)$/i.test(file.name);
     const max = document ? 30 : 10;
     const valid = supported && file.size > 0 && file.size <= max * 1_000_000;

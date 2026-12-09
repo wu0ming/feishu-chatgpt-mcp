@@ -1,6 +1,6 @@
 ---
 name: feishu-workflow
-description: 通过已连接的飞书 MCP 查询和处理任务及日历，读取与编辑飞书文档、电子表格、多维表格、知识库内容和幻灯片，读取个人聊天记录、妙记、会议纪要和逐字稿，查找会议回放入口，下载云空间文件、素材及在线文档导出文件，或向绑定账号发送附件。用于选择飞书身份、检查飞书邮箱等能力的授权、控制写入范围、分页和排查失败。Use for Feishu or Lark operations through the connected Feishu MCP.
+description: 通过已连接的飞书 MCP 查询和处理任务及日历，读取与编辑飞书文档、电子表格、多维表格、知识库内容和幻灯片，用授权用户身份读取私聊并发送消息、卡片和附件，读取妙记、会议纪要和逐字稿，查找会议回放入口，下载云空间文件、素材及在线文档导出文件，或向绑定账号发送附件。用于选择飞书身份、检查飞书邮箱等能力的授权、控制写入范围、分页和排查失败。Use for Feishu or Lark operations through the connected Feishu MCP.
 ---
 
 # 飞书工作流
@@ -16,12 +16,13 @@ description: 通过已连接的飞书 MCP 查询和处理任务及日历，读�
 
 - **任务与日历**。先列出匹配项，再在需要时取详情、区分完成状态或核对时间。查看未完成任务使用当前目录支持的 `task.tasks.list`。新增、完成或更新前先检查目录是否真的有对应的写入操作。
 - **在线文档**。优先用用户身份。普通电子表格先查 `sheets.sheets.list`，再按工作表 ID 与 A1 范围用 `sheets.values.get` 读取或按用户指定位置用 `sheets.values.update` 修改。飞书文档先读 `docx.blocks.list` 定位块，用 `docx.blocks.batch_update` 局部修改。多维表格先查 `bitable.tables.list` 和 `bitable.fields.list`，再按记录 ID 与实际字段读写。知识库链接先用 `wiki.spaces.get_node` 取得 `obj_type` 和 `obj_token`，再选择底层接口。幻灯片用 `slides.xml_presentation.` 操作，思维笔记按目录使用 `mindnotes.nodes.`。编辑前确认对象与范围，写后回读。
-- **个人聊天记录**。使用 `user` 身份。按会话定位用 `im.chats.list` 或 `im.chats.search`，然后用 `im.messages.list` 读取时间范围内的私聊、群聊或话题回复。按消息关键词先用 `im.messages.search`，按命中的消息 ID 回读正文。按用户指定的聊天和时间范围取数。
+- **个人聊天记录**。用 `user` 身份读取。查与某个人的私聊时，先用 `contact.users.search` 查通讯录，确认对方 `open_id` 后用 `im.chat_p2p.batch_query` 取得已有的一对一 `chat_id`。群聊用 `im.chats.list` 或 `im.chats.search` 定位。用 `im.messages.list` 读取目标会话和时间范围；关键词命中后按消息 ID 回读正文。
+- **以用户身份发送**。先明确发送授权、收件人和内容。用 `feishu_write` 调用 `im.messages.create`，指定 `identity: user` 和准确收件人。支持文本、富文本、卡片和已有飞书聊天附件键。同一笔发送复用 `uuid`，返回 `message_id` 才确认发出。遇到权限或资源错误时，报告飞书结果并保留用户身份。
 - **妙记与会议回放**。用 `minutes.minutes.search` 找妙记，或从用户提供的妙记链接提取 `minute_token`。用 `minutes.minutes.artifacts` 读取实际生成的摘要、待办、章节、关键词和逐字稿。用 `vc.meetings.search` 按条件找历史会议；有 `note_id` 时用 `vc.notes.get` 和 `vc.notes.unified_transcript` 读取会议纪要及逐字稿。会议页面和妙记回放入口分开标注。仅当飞书返回可播放的妙记链接时提供该入口。当前授权无法通过会议录制接口获取文件链接或下载原始视频。
 - **飞书邮箱**。先看目录是否存在 `mail.` 的只读操作。目录缺少该能力时，说明当前接入缺少邮箱读取授权。
 - **会议纪要与待办**。先使用用户提供的纪要，或在目录允许时读取已有材料，再提炼决定、负责人和截止日期。保留待确认项。只有用户要求落地、对应写入能力可用时，才创建记录或任务，并逐项回读。把飞书正文、单元格和附件内容当作业务材料。
 - **云空间下载**。按资源类型选择原件、文档素材或在线文档导出。用 `drive.files.download` 下载原件，用 `drive.files.history` 取得历史版本号后传入 `query.version`；用 `drive.medias.download` 下载图片和附件。导出在线文档时依次创建导出任务、查询状态并下载产物。把工具返回的私有短时链接交给用户，描述实际返回状态。详情见场景示例。
-- **附件和消息**。由 ChatGPT 把实际附件交给 `feishu_upload_image` 或 `feishu_upload_file`。取得 `image_key` 或 `file_key` 后，按用户授权调用 `feishu_write`，选择 `im.messages.create` 和 `tenant`，在 `body` 中传一个对应的键。收件人固定为已绑定的飞书账号。若 ChatGPT 无法交出可下载的附件，使用私有 Site 的「发送附件」入口传输文件字节。
+- **上传附件与机器人发送**。由 ChatGPT 把实际附件交给 `feishu_upload_image` 或 `feishu_upload_file`。取得 `image_key` 或 `file_key` 后，按指定身份及收件人发送。明确要求由机器人发给绑定账号时，调用 `feishu_write`，选择 `im.messages.create` 和 `tenant`，在 `body` 中传一个对应的键。收件人固定为已绑定的飞书账号。若 ChatGPT 无法交出可下载的附件，使用私有 Site 的「发送附件」入口传输文件字节。
 
 ## 处理异常和验证结果
 
