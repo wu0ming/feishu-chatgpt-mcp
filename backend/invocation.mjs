@@ -32,6 +32,12 @@ export function invocationParts(operation, input) {
   for (const field of Object.keys(body)) {
     if (!Object.hasOwn(operation.body, field)) throw new Error(`Unexpected body parameter: ${field}`);
   }
+  if (operation.name === 'task.tasks.create_v1') {
+    return { route, query: { user_id_type: 'open_id', ...query }, body: { ...body, origin: {
+      platform_i18n_name: JSON.stringify({ zh_cn: '飞书 MCP', en_us: 'Feishu MCP' }),
+      href: { url: 'https://github.com/wu0ming/feishu-chatgpt-mcp', title: '飞书 MCP' },
+    } } };
+  }
   return { route, query, body };
 }
 

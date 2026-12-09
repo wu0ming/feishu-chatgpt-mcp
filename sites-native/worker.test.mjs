@@ -88,6 +88,12 @@ test('HTTP transport fixes host, preserves repeated parameters and separates Fei
     { ok: true, identity: 'user', data: { ok: 1 } });
   await assert.rejects(invoke(op, args, 'unused', async () => Response.json({ code: 99991672 })),
     (error) => error.providerCode === 99991672);
+  await assert.rejects(invoke(op, args, 'unused', async () => Response.json({ code: 99992402,
+    error: { field_violations: [{ field: 'user_id_type', description: 'private value' }, { field: 'invalid field' }] },
+  }, { status: 400 })), (error) => {
+    assert.deepEqual(error.providerFields, ['user_id_type']);
+    return error.providerCode === 99992402;
+  });
 });
 
 test('built Worker supports discover and blocks unsigned and cross-origin tool calls', async () => {

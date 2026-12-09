@@ -153,7 +153,8 @@ async function fetchDownload(operation, args, token, signal, timeout) {
 
 function problem(error) {
   if (error instanceof RequestFailure) return { message: error.message, http_status: error.status,
-    ...(Number.isSafeInteger(error.providerCode) ? { provider_code: error.providerCode } : {}) };
+    ...(Number.isSafeInteger(error.providerCode) ? { provider_code: error.providerCode } : {}),
+    ...(error.providerFields?.length ? { provider_fields: error.providerFields } : {}) };
   const safe = /^(Operation unavailable|Not permitted|Invalid |Unexpected |Expected parameter|Feishu (rejected|granted|did not return|user authorization)|Live Feishu|Unable to verify|OAuth |Unsupported route|The Sites token key)/;
   return { message: safe.test(error.message) ? error.message : 'Feishu operation failed', http_status: 502 };
 }

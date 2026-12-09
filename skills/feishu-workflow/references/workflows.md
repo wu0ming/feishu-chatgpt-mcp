@@ -17,6 +17,14 @@
 
 3. 根据用户要求和返回的 `has_more` / `page_token` 继续。只使用响应中确实存在的标题、日期和负责人。需要单条详情时先确认目录里的 `task.tasks.get` 和该任务的 `task_guid`。
 
+## 新建或完成我的任务
+
+1. 用户要求新建时，使用 `feishu_write`、`identity: "user"` 和 `task.tasks.create_v1`。传 `body.summary`，按需填写 `body.description`。若用户指定了截止日期，可传 `body.due`，其中 `time` 是 Unix 秒字符串，`timezone` 是时区，`is_all_day` 表示全天。记下返回的 `task.id`。
+2. 完成任务前，先用 `task.tasks.get` 与 `path.task_guid` 核实标题和 `completed_at`。任务已完成时报告现有状态。多个任务标题匹配时，先核对目标。
+3. 使用 `feishu_write` 和 `task.tasks.complete`，把同一个任务 GUID 放入 `path.task_id`。完成操作更新整个任务的状态。再用 `task.tasks.get` 核对 `completed_at`。写入超时后先查结果，确认需要再重试。
+
+任务写入使用现有 `task:task` 授权，任务读取仍走 `task.tasks.list` 和 `task.tasks.get`。两个版本对同一任务使用相同的 GUID。服务会填写飞书旧版接口要求的任务来源。 [飞书任务 API 说明](https://open.feishu.cn/document/server-docs/task-v2/overview)
+
 ## 查看或修改某个日历
 
 1. 查 `calendar.calendars.list` 或 `calendar.calendars.get`，按 `user` 的可见范围定位明确的日历 ID。存在同名日历时先确认目标。

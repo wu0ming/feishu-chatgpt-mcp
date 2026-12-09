@@ -58,7 +58,7 @@ export function loadOperations(catalogRoot, policy) {
     }
   }
   // Verified operations outside the pinned catalog.
-  const extraOperations = ['read-operations.json', 'document-operations.json', 'download-operations.json']
+  const extraOperations = ['read-operations.json', 'document-operations.json', 'download-operations.json', 'task-operations.json']
     .flatMap((file) => unpack(readFileSync(join(catalogRoot, file))));
   for (const { name, route, method, description, scopes, query, body, risk = 'read', download = false } of extraOperations) {
     if (result.has(name) || !operationFormat.test(name) || !allowedMethods.has(method)

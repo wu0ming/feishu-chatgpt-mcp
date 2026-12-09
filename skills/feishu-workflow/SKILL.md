@@ -14,7 +14,7 @@ description: 通过已连接的飞书 MCP 查询和处理任务及日历，读�
 
 ## 按业务执行
 
-- **任务与日历**。先列出匹配项，再在需要时取详情、区分完成状态或核对时间。查看未完成任务使用当前目录支持的 `task.tasks.list`。新增、完成或更新前先检查目录是否真的有对应的写入操作。
+- **任务与日历**。先用 `task.tasks.list` 查任务，用 `task.tasks.get` 看详情。以用户身份用 `task.tasks.create_v1` 新建任务。完成前读取指定任务的 `completed_at`，再用 `task.tasks.complete` 将该任务标为完成并回读。任务创建返回的 `task.id` 与详情使用的 `task_guid` 是同一个值。日历写入前定位目标日历，写后回读。
 - **在线文档**。优先用用户身份。普通电子表格先查 `sheets.sheets.list`，再按工作表 ID 与 A1 范围用 `sheets.values.get` 读取或按用户指定位置用 `sheets.values.update` 修改。飞书文档先读 `docx.blocks.list` 定位块，用 `docx.blocks.batch_update` 局部修改。多维表格先查 `bitable.tables.list` 和 `bitable.fields.list`，再按记录 ID 与实际字段读写。知识库链接先用 `wiki.spaces.get_node` 取得 `obj_type` 和 `obj_token`，再选择底层接口。幻灯片用 `slides.xml_presentation.` 操作，思维笔记按目录使用 `mindnotes.nodes.`。编辑前确认对象与范围，写后回读。
 - **个人聊天记录**。用 `user` 身份读取。查与某个人的私聊时，先用 `contact.users.search` 查通讯录，确认对方 `open_id` 后用 `im.chat_p2p.batch_query` 取得已有的一对一 `chat_id`。群聊用 `im.chats.list` 或 `im.chats.search` 定位。用 `im.messages.list` 读取目标会话和时间范围；关键词命中后按消息 ID 回读正文。
 - **聊天附件**。按指定聊天、话题和时间范围分页读取 `im.messages.list`。用 `im.messages.get` 展开合并转发内容。用返回的 `data.attachments` 中同一项的 `message_id`、`file_key` 和 `type` 调用 `im.messages.resources.download`，沿用读取消息的身份。图片用 `image`，文件、语音和视频用 `file`。文件夹用 `im.files.folder` 展开后逐个处理。原生版默认直接返回附件文件。分析图片时用可用的图像工具打开返回的文件。只有用户要求链接时，才传 `body.delivery: "link"`。详见场景示例。
