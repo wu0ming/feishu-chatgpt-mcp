@@ -16,12 +16,11 @@ export async function attachmentContent(response, args) {
   for (let start = 0; start < bytes.byteLength; start += 24_576) {
     base64 += btoa(String.fromCharCode(...bytes.subarray(start, start + 24_576)));
   }
-  const type = image ? 'image' : mimeType.startsWith('audio/') ? 'audio' : 'resource';
-  const metadata = { filename, mime_type: mimeType, size_bytes: bytes.byteLength, content_type: type };
+  const metadata = { filename, mime_type: mimeType, size_bytes: bytes.byteLength, content_type: 'resource' };
   const { message_id, file_key } = args.path;
-  const block = type === 'resource'
-    ? { type, resource: { uri: `feishu-attachment://messages/${encodeURIComponent(message_id)}/${encodeURIComponent(file_key)}/${encodeURIComponent(filename)}`,
-      mimeType, blob: base64 } }
-    : { type, mimeType, data: base64 };
+  const block = { type: 'resource', resource: {
+    uri: `feishu-attachment://messages/${encodeURIComponent(message_id)}/${encodeURIComponent(file_key)}/${encodeURIComponent(filename)}`,
+    mimeType, blob: base64,
+  } };
   return { content: [{ type: 'text', text: JSON.stringify(metadata) }, block] };
 }

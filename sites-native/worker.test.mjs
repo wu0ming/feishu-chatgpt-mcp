@@ -236,10 +236,11 @@ test('chat reads enumerate attachments and download original bytes with the exis
   assert.deepEqual(new Uint8Array(await actual.arrayBuffer()), bytes);
   const image = await call('im.messages.resources.download', { path, query: { type } });
   assert.deepEqual(JSON.parse(image.content[0].text), { filename: 'original.png', mime_type: 'image/png',
-    size_bytes: bytes.length, content_type: 'image' });
-  assert.equal(image.content[1].type, 'image');
-  assert.equal(image.content[1].mimeType, 'image/png');
-  assert.deepEqual(Uint8Array.from(Buffer.from(image.content[1].data, 'base64')), bytes);
+    size_bytes: bytes.length, content_type: 'resource' });
+  assert.equal(image.content[1].type, 'resource');
+  assert.equal(image.content[1].resource.mimeType, 'image/png');
+  assert.match(image.content[1].resource.uri, /\/original\.png$/);
+  assert.deepEqual(Uint8Array.from(Buffer.from(image.content[1].resource.blob, 'base64')), bytes);
   const file = await call('im.messages.resources.download', { path: { message_id: 'om_file', file_key: 'file_fixture' },
     query: { type: 'file' } });
   assert.equal(JSON.parse(file.content[0].text).filename, '\u6d4b\u8bd5.dat');
