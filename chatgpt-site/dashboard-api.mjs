@@ -1,3 +1,4 @@
+const driveTicketPattern = /^[A-Za-z0-9_-]{39,14000}$/;
 const callKinds = new Map([
   ['feishu_read', 'read'], ['feishu_write', 'write'],
   ['feishu_list_operations', 'catalog'], ['feishu_connection_status', 'status'],
@@ -110,6 +111,53 @@ async function checkConnection(env, testRead) {
   return data;
 }
 
+function downloadLink(rpcResult, request) {
+  const item = rpcResult?.result?.content?.[0];
+  if (item?.type !== 'text' || rpcResult?.result?.isError) return;
+  let data;
+  try { data = JSON.parse(item.text); } catch { return; }
+  if (typeof data?.drive_download_ticket !== 'string' || !driveTicketPattern.test(data.drive_download_ticket)) return;
+  const url = new URL('/', request.url);
+  url.hash = new URLSearchParams({ download: data.drive_download_ticket }).toString();
+  item.text = JSON.stringify({ download_url: url.href, expires_in_seconds: data.expires_in_seconds });
+}
+
+async function serveDriveDownload(request, env) {
+  const site = new URL(request.url).origin;
+  const origin = request.headers.get('origin');
+  const mime = request.headers.get('content-type')?.split(';')[0];
+  if (mime !== 'application/x-www-form-urlencoded' || request.headers.get('sec-fetch-site') === 'cross-site'
+      || (origin && origin !== site)) return dashboardJson({ error: '请从私有控制台发起下载。' }, 403);
+  const input = await request.text();
+  if (input.length > 14_050) return dashboardJson({ error: '下载请求太长。' }, 413);
+  const ticket = new URLSearchParams(input).get('ticket');
+  if (!ticket || !driveTicketPattern.test(ticket)) return dashboardJson({ error: '下载链接无效。' }, 400);
+  const target = relayTarget(env);
+  if (!target) return dashboardJson({ error: '下载转发服务尚未配置。' }, 503);
+  try {
+    const upstream = await fetch(new URL('/drive-download', target.endpoint), {
+      method: 'POST', redirect: 'error', signal: request.signal,
+      headers: { Authorization: `Bearer ${target.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ticket }),
+    });
+    if (!upstream.ok || !upstream.body || !upstream.headers.has('content-disposition')) {
+      const data = await upstream.json().catch(() => ({}));
+      const status = upstream.ok ? 502 : upstream.status;
+      const message = status === 410 ? '下载链接已过期，请在 ChatGPT 重新获取。'
+        : status === 403 ? '飞书拒绝下载，请检查该文件的下载权限。' : '飞书暂未返回可下载文件。';
+      return dashboardJson({ error: message, ...(Number.isSafeInteger(data?.provider_code) ? { provider_code: data.provider_code } : {}) }, status);
+    }
+    const outgoing = new Headers(headers);
+    outgoing.set('Content-Type', 'application/octet-stream');
+    outgoing.set('Content-Disposition', upstream.headers.get('content-disposition'));
+    const bytes = upstream.headers.get('content-length');
+    if (/^\d+$/.test(bytes ?? '')) outgoing.set('Content-Length', bytes);
+    return new Response(upstream.body, { status: 200, headers: outgoing });
+  } catch {
+    return dashboardJson({ error: '暂时无法连接云空间下载服务。' }, 502);
+  }
+}
+
 async function serveDashboard(request, env, path) {
   const assets = new Map([
     ['/', ['dashboard.html', 'text/html']],
@@ -118,16 +166,18 @@ async function serveDashboard(request, env, path) {
   ]);
   const asset = assets.get(path);
   const imageRoute = ['/api/images', '/api/files', '/api/send-image'].includes(path);
-  if (!asset && !imageRoute && !['/api/status', '/api/activity', '/api/test'].includes(path)) return null;
+  const download = path === '/api/drive-download';
+  if (!asset && !imageRoute && !download && !['/api/status', '/api/activity', '/api/test'].includes(path)) return null;
   if (!request.headers.get('oai-authenticated-user-id')) return dashboardJson({ error: 'sign_in' }, 401);
-  const method = path === '/api/test' || imageRoute ? 'POST' : 'GET';
+  const method = path === '/api/test' || imageRoute || download ? 'POST' : 'GET';
   if (request.method !== method) return dashboardJson({ error: 'method' }, 405);
+  if (download) return serveDriveDownload(request, env);
   if (imageRoute) return serveImages(request, env, path);
   if (asset) {
     const [name, mime] = asset;
     return new Response(dashboardAssets[name], { headers: {
       ...headers, 'Content-Type': `${mime}; charset=utf-8`, 'Referrer-Policy': 'no-referrer',
-      'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'",
+      'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'",
     } });
   }
   if (path === '/api/status') return dashboardJson(await checkConnection(env, false));

@@ -252,3 +252,12 @@ logButton.addEventListener('click', loadLogs);
 logFilter.addEventListener('change', loadLogs);
 refreshStatus();
 loadLogs();
+
+const driveTicket = new URLSearchParams(location.hash.slice(1)).get('download');
+if (driveTicket && /^[A-Za-z0-9_-]{39,14000}$/.test(driveTicket)) {
+  const panel = element('download');
+  element('drive-download-ticket').value = driveTicket;
+  panel.hidden = false;
+  history.replaceState(null, '', location.pathname + location.search);
+  panel.scrollIntoView({ block: 'center' });
+}

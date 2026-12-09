@@ -55,6 +55,15 @@
       </ol>
       <p id="test-feedback" class="section-feedback" role="status" hidden></p>
     </section>
+    <section id="download" class="panel" aria-labelledby="download-title" hidden>
+      <div class="section-head">
+        <div><h2 id="download-title">下载飞书文件</h2><p class="muted">使用刚才 ChatGPT 生成的短时链接，从飞书下载到当前设备。</p></div>
+      </div>
+      <form method="post" action="/api/drive-download" autocomplete="off">
+        <input type="hidden" name="ticket" id="drive-download-ticket">
+        <button type="submit" class="button primary">下载文件</button>
+      </form>
+    </section>
     <section id="images" class="panel" aria-labelledby="images-title">
       <div class="section-head">
         <div><h2 id="images-title">发送附件</h2><p class="muted">选择设备里的文件，由飞书机器人发到你已授权的账号。</p></div>

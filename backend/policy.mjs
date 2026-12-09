@@ -57,13 +57,14 @@ export function loadOperations(catalogRoot, policy) {
       }
     }
   }
-  // Official Lark CLI read routes implemented as shortcuts outside the pinned catalog.
-  const extraOperations = ['read-operations.json', 'document-operations.json']
+  // Verified operations outside the pinned catalog.
+  const extraOperations = ['read-operations.json', 'document-operations.json', 'download-operations.json']
     .flatMap((file) => unpack(readFileSync(join(catalogRoot, file))));
-  for (const { name, route, method, description, scopes, query, body, risk = 'read' } of extraOperations) {
+  for (const { name, route, method, description, scopes, query, body, risk = 'read', download = false } of extraOperations) {
     if (result.has(name) || !operationFormat.test(name) || !allowedMethods.has(method)
         || !['read', 'write', 'high-risk-write'].includes(risk)
         || (risk === 'read' && !['GET', 'POST'].includes(method))
+        || (download && (risk !== 'read' || (download === 'markdown' ? method !== 'POST' : download !== true || method !== 'GET')))
         || !/^\/open-apis\/[a-zA-Z0-9_./{}:-]+$/.test(route) || route.includes('..')) {
       throw new Error('Invalid supplemental operation');
     }
@@ -74,7 +75,7 @@ export function loadOperations(catalogRoot, policy) {
       if (choices.length) scopeOptions[identity] = choices;
     }
     if (!Object.keys(scopeOptions).length) continue;
-    result.set(name, { name, route, method, description, scopeOptions, risk, mutates: risk !== 'read',
+    result.set(name, { name, route, method, description, scopeOptions, risk, mutates: risk !== 'read', download,
       parameters: Object.fromEntries(query.map((field) => [field, { location: 'query' }])),
       body: Object.fromEntries(body.map((field) => [field, {}])) });
   }

@@ -1,9 +1,12 @@
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { checkOperation, compileInvocation, loadOperations, loadScopePolicy, planUserBatches } from './policy.mjs';
+import { downloadTickets, downloadTicketMs, driveDownloadUrl, fileDisposition } from './drive-download.mjs';
 import { credentialStore } from './credentials.mjs';
 import { initResult, rpcResult, tools } from './protocol.mjs';
 import { ImageMessageError, imageMessages, messageResource, readChatGPTAttachment, readUpload, sendOperation, uploadScope } from './image-messages.mjs';
@@ -23,6 +26,7 @@ const operations = loadOperations(here('catalog'), policy);
 const batches = planUserBatches(policy, operations);
 const credentials = credentialStore({ appId, appSecret, encryptionKey, policy, batches });
 const images = imageMessages(credentials);
+const tickets = downloadTickets(relayToken);
 const uploadTools = new Map([['feishu_upload_image', 'image'], ['feishu_upload_file', 'file']]);
 const uploadRoutes = new Map([['/image-upload', 'image'], ['/file-upload', 'file']]);
 let inflightUploads = 0;
@@ -129,6 +133,15 @@ async function callTool(name, args) {
   const command = compileInvocation(operation, args.identity, args);
   const credential = await credentials.get(args.identity, operation.scopeOptions[args.identity]);
   checkOperation(operations, args.operation, args.identity, mutates, credential.scopes);
+  if (operation.download) {
+    driveDownloadUrl(command, args.query);
+    const name = args.body?.file_name;
+    if (name !== undefined && (typeof name !== 'string' || name.length > 180)) throw new Error('Invalid download filename');
+    const key = operation.download === 'markdown' ? 'document_id' : 'file_token';
+    const request = { operation: operation.name, identity: args.identity, path: { [key]: args.path[key] },
+      query: args.query, body: args.body };
+    return { drive_download_ticket: tickets.create(request), expires_in_seconds: downloadTicketMs / 1000 };
+  }
   const variable = args.identity === 'tenant' ? 'LARKSUITE_CLI_TENANT_ACCESS_TOKEN' : 'LARKSUITE_CLI_USER_ACCESS_TOKEN';
   const { stdout } = await exec('/usr/local/bin/lark-cli', command, {
     timeout: 32_000, maxBuffer: 768 * 1024,
@@ -141,18 +154,95 @@ async function callTool(name, args) {
   return JSON.parse(stdout);
 }
 
+async function streamDriveDownload(req, res) {
+  let args;
+  try {
+    const input = await readRequest(req);
+    args = tickets.open(input?.ticket);
+  } catch (error) {
+    return reply(res, error.message === 'Download link expired' ? 410 : 400, {
+      error: error.message === 'Download link expired' ? error.message : 'Invalid download link',
+    });
+  }
+  const { operation: name, identity, query, body } = args;
+  const operation = operations.get(name);
+  if (!operation?.download || !operation.scopeOptions[identity]) return reply(res, 403, { error: 'Download is not permitted' });
+  const user = await credentials.get(identity, operation.scopeOptions[identity]);
+  checkOperation(operations, name, identity, false, user.scopes);
+  const url = driveDownloadUrl(compileInvocation(operation, identity, args), query);
+  // Stop the upstream transfer promptly if the Site or browser disconnects.
+  const controller = new AbortController();
+  res.once('close', () => controller.abort());
+  const request = { redirect: 'error', headers: { Authorization: `Bearer ${user.token}` },
+    signal: AbortSignal.any([controller.signal, AbortSignal.timeout(300_000)]) };
+  if (operation.download === 'markdown') return await streamMarkdown(url, request, res, body?.file_name);
+  const response = await fetch(url, request);
+  const disposition = response.headers.get('content-disposition');
+  const mime = response.headers.get('content-type') ?? '';
+  if (!response.ok || !response.body || (!disposition && /^application\/json\b/i.test(mime))) {
+    let code;
+    if (response.body && /^application\/json\b/i.test(mime)) {
+      const reader = response.body.getReader();
+      try {
+        const { value } = await reader.read();
+        if (value && value.byteLength < 16_384) {
+          const result = JSON.parse(new TextDecoder().decode(value));
+          if (Number.isSafeInteger(result.code)) code = result.code;
+        }
+      } catch { /* HTTP status is still available. */ }
+      await reader.cancel().catch(() => {});
+    } else {
+      await response.body?.cancel().catch(() => {});
+    }
+    return reply(res, response.status >= 400 && response.status < 600 ? response.status : 502,
+      { error: 'Feishu did not return a downloadable file', upstream_http_status: response.status, ...(code ? { provider_code: code } : {}) });
+  }
+  const bytes = response.headers.get('content-length');
+  res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': fileDisposition(disposition, body?.file_name),
+    'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
+    ...(!response.headers.has('content-encoding') && /^\d+$/.test(bytes ?? '') ? { 'Content-Length': bytes } : {}) });
+  await pipeline(Readable.fromWeb(response.body), res);
+}
+
+async function streamMarkdown(url, request, res, name) {
+  const response = await fetch(url, { ...request, method: 'POST', headers: { ...request.headers, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ format: 'markdown', export_option: { export_block_id: false, export_style_attrs: false },
+      extra_param: JSON.stringify({ enable_user_cite_reference_map: true, return_html5_block_data: true }) }) });
+  const parts = [];
+  let bytes = 0;
+  for await (const chunk of response.body ?? []) {
+    bytes += chunk.byteLength;
+    if (bytes > 24_000_000) return reply(res, 413, { error: 'Markdown export exceeds the response limit' });
+    parts.push(chunk);
+  }
+  const data = JSON.parse(Buffer.concat(parts));
+  const document = data.data?.document;
+  if (!response.ok || data.code !== 0 || typeof document?.content !== 'string' || document.is_truncated === true) {
+    return reply(res, response.ok ? 502 : response.status, { error: 'Feishu did not return complete Markdown',
+      ...(Number.isSafeInteger(data.code) && data.code ? { provider_code: data.code } : {}) });
+  }
+  res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': fileDisposition(null, name || 'feishu-document.md'),
+    'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' });
+  res.end(document.content);
+}
+
 const server = createServer(async (req, res) => {
   const path = req.url;
   const uploadKind = uploadRoutes.get(path);
+  const download = path === '/drive-download';
   const inputId = req.headers['x-request-id'];
   const requestId = typeof inputId === 'string' && /^[a-f0-9-]{36}$/.test(inputId) ? inputId : randomUUID();
   if (path === '/healthz' && req.method === 'GET') return reply(res, 200, { ready: true });
-  if (!admin.has(path) && path !== '/mcp' && !uploadKind) return reply(res, 404);
+  if (!admin.has(path) && path !== '/mcp' && !uploadKind && !download) return reply(res, 404);
   const isAdmin = admin.has(path);
   if (!authorized(req, isAdmin ? adminToken : relayToken)) return reply(res, 401, { error: 'Authentication required' });
   if (req.method !== 'POST') return reply(res, 405, { error: 'POST required' });
   try {
     if (isAdmin) return reply(res, 200, await admin.get(path)());
+    if (download) {
+      if (req.headers['content-type'] !== 'application/json') return reply(res, 415);
+      return await streamDriveDownload(req, res);
+    }
     if (uploadKind) {
       let filename;
       try { filename = decodeURIComponent(req.headers['x-upload-name'] ?? ''); } catch {
@@ -197,6 +287,10 @@ const server = createServer(async (req, res) => {
       default: return fail(-32601, 'MCP method not found');
     }
   } catch (error) {
+    if (download) {
+      if (res.headersSent) return res.destroy();
+      return reply(res, 502, { error: 'Feishu download failed' });
+    }
     if (uploadKind) {
       const details = reportAttachmentFailure(error, requestId);
       return reply(res, details.http_status, { error: details.message, details });

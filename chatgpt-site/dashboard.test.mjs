@@ -119,3 +119,41 @@ test('private dashboard serves live probes and persists only bounded activity me
   assert.deepEqual([failureLog.stage, failureLog.http_status, failureLog.provider_code], ['feishu_send', 400, 230001]);
   assert.doesNotMatch(JSON.stringify(failureLog), /fixture|invalid parameter/);
 });
+
+test('private Drive downloads deliver bytes through the Site and refuse cross-origin forms', async (t) => {
+  const root = 'https://fixture.example';
+  const ticket = 'a'.repeat(64);
+  const env = { FEISHU_BACKEND: 'https://feishu-mcp-test.run.app/mcp', SITE_RELAY_TOKEN: 'a'.repeat(64) };
+  const ctx = { waitUntil: () => {} };
+  const upstream = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(options.headers.Authorization, `Bearer ${env.SITE_RELAY_TOKEN}`);
+    if (String(url).endsWith('/drive-download')) {
+      assert.deepEqual(JSON.parse(options.body), { ticket });
+      return new Response(new Uint8Array([80, 75, 3, 4]), { headers: {
+        'Content-Disposition': "attachment; filename*=UTF-8''fixture.xlsx",
+      } });
+    }
+    return Response.json({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text',
+      text: JSON.stringify({ drive_download_ticket: ticket, expires_in_seconds: 480 }),
+    }] } });
+  });
+  const sendForm = (headers = {}) => worker.fetch(new Request(root + '/api/drive-download', {
+    method: 'POST', body: new URLSearchParams({ ticket }), headers,
+  }), env, ctx);
+  assert.equal((await sendForm()).status, 401);
+  const viewer = { 'oai-authenticated-user-id': 'fixture-user' };
+  assert.equal((await sendForm({ ...viewer, Origin: 'https://elsewhere.example' })).status, 403);
+  assert.equal(upstream.mock.callCount(), 0);
+  const rpc = await worker.fetch(new Request(root + '/mcp', { method: 'POST', headers: viewer,
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'feishu_read',
+      arguments: { identity: 'user', operation: 'drive.files.download' },
+    } }),
+  }), env, ctx);
+  const wrapped = JSON.parse((await rpc.json()).result.content[0].text);
+  assert.equal(wrapped.download_url, root + '/#download=' + ticket);
+  const saved = await sendForm({ ...viewer, Origin: root });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.headers.get('content-type'), 'application/octet-stream');
+  assert.match(saved.headers.get('content-disposition'), /fixture.xlsx/);
+  assert.deepEqual(new Uint8Array(await saved.arrayBuffer()), new Uint8Array([80, 75, 3, 4]));
+});

@@ -6,6 +6,7 @@ import { createServer } from 'node:net';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { checkOperation, compileInvocation, loadOperations, loadScopePolicy, planUserBatches } from './policy.mjs';
+import { downloadTickets, driveDownloadUrl, fileDisposition } from './drive-download.mjs';
 import { imageLimit, imageMessages, messageResource, readChatGPTAttachment, readUpload } from './image-messages.mjs';
 
 const policy = loadScopePolicy(new URL('scope-allowlist.json', import.meta.url));
@@ -73,6 +74,28 @@ test('online document reads and writes use fixed routes, scopes and selected ran
   assert.deepEqual(planUserBatches(policy, operations).map((batch) => batch.length), [200, 101]);
 });
 
+test('Drive download tickets are authenticated, opaque and expire within the export window', () => {
+  let time = 1_000;
+  const relay = randomBytes(32).toString('hex');
+  const signer = downloadTickets(relay, () => time);
+  const args = { identity: 'user', operation: 'drive.files.download', path: { file_token: 'fixture_token' }, query: { version: '4' } };
+  const ticket = signer.create(args);
+  assert.doesNotMatch(Buffer.from(ticket, 'base64url').toString(), /fixture_token/);
+  assert.deepEqual(signer.open(ticket), args);
+  assert.throws(() => signer.open((ticket[0] === 'x' ? 'y' : 'x') + ticket.slice(1)), /Invalid download link/);
+  assert.throws(() => downloadTickets(randomBytes(32).toString('hex'), () => time).open(ticket), /Invalid download link/);
+  const op = checkOperation(operations, args.operation, 'user', false, new Set(['drive:file:download']));
+  const url = driveDownloadUrl(compileInvocation(op, 'user', args), args.query);
+  assert.equal(url.href, 'https://open.feishu.cn/open-apis/drive/v1/files/fixture_token/download?version=4');
+  assert.throws(() => driveDownloadUrl(compileInvocation(op, 'user', args), { version: '../4' }));
+  assert.throws(() => checkOperation(operations, args.operation, 'user', false, new Set(['docs:document:export'])));
+  assert.equal(checkOperation(operations, 'drive.export_tasks.create', 'user', false, new Set(['docs:document:export'])).method, 'POST');
+  assert.match(fileDisposition("attachment; filename*=UTF-8''sheet.xlsx"), /filename\*=UTF-8''sheet\.xlsx$/);
+  assert.doesNotMatch(fileDisposition(null, 'folder/line\nbreak.pdf'), /folder\/line|\n/);
+  time += 8 * 60_000;
+  assert.throws(() => signer.open(ticket), /expired/);
+});
+
 test('HTTP authentication and early permission rejection', async (t) => {
   const socket = createServer().listen(0, '127.0.0.1');
   await once(socket, 'listening');
@@ -110,6 +133,8 @@ test('HTTP authentication and early permission rejection', async (t) => {
   assert.deepEqual(tools.find((tool) => tool.name === 'feishu_upload_image')?._meta['openai/fileParams'], ['file']);
   assert.deepEqual(tools.find((tool) => tool.name === 'feishu_upload_file')?._meta['openai/fileParams'], ['file']);
   assert.equal((await send('tools/list', {}, 'incorrect', '/image-upload')).status, 401);
+  assert.equal((await send('tools/list', {}, 'incorrect', '/drive-download')).status, 401);
+  assert.equal((await send('tools/list', {}, relay, '/drive-download')).status, 400);
   const invalidImage = await fetch(origin + '/image-upload', {
     method: 'POST', headers: { Authorization: `Bearer ${relay}`, 'Content-Type': 'image/png' }, body: 'not-a-png',
   });

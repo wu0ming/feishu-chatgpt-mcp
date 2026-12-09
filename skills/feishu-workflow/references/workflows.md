@@ -56,6 +56,14 @@
 3. 取得会议纪要的 `note_id` 后，用 `vc.notes.get` 读取详情。需要逐字稿时用 `vc.notes.unified_transcript`，设置 `query.format` 为 `markdown` 或 `plain_text`，根据响应中的游标继续。会议 ID、妙记 token 和纪要 ID 分别使用。查不到、内容还在生成、权限不足时，说明具体结果。
 4. 如果用户要原始录像文件或录制链接，指出当前账号授权缺少录制文件读取权限，能提供的资料取决于查到的妙记和纪要。视频和文字证据分别标记。
 
+## 下载云空间文件和导出在线文档
+
+1. 从链接、文档块或记录字段确定资源 ID。知识库链接用 `wiki.spaces.get_node` 解析成底层资源。跟随资源自己的下载权限，个人资源默认使用 `user`，已明确由应用持有的文件使用 `tenant`。
+2. 上传到云空间的普通文件用 `drive.files.download`。需要历史版本时先用 `drive.files.history` 定位，把结果里的 `version` 作为字符串传入 `query.version`。在线文档里的图片或附件用 `drive.medias.download`。多维表格返回受保护附件参数时，传实际引用里的 `extra`，不要推测权限参数。
+3. 导出在线文档用 `drive.export_tasks.create`，在请求体放文件 token、`type` 和 `file_extension`。导出 CSV 时传工作表或数据表 ID 作为 `sub_id`。新版飞书文档支持 DOCX、PDF。Markdown 用 `drive.documents.markdown` 直接生成下载链接，旧版文档支持 DOCX、PDF，电子表格支持 XLSX、CSV，多维表格支持 XLSX、CSV、BASE，飞书幻灯片支持 PPTX、PDF。具体结果由飞书返回。
+4. 用 `drive.export_tasks.get` 核验任务，`path.ticket` 传任务 ID，`query.token` 传原文档 token。任务处理中保留同一任务 ID，等待后查询，避免重复创建。任务返回 `job_status = 0` 和产物 `file_token` 时调用 `drive.export_tasks.download`，优先使用返回的文件名。文件产物在飞书端有时限。
+5. 给用户提供工具返回的实际 `download_url`。用户在同一 ChatGPT 账号登录私有 Site，点「下载文件」。过期时重新生成相应链接，导出产物过期时则重新导出。文件夹打包、思维笔记原格式导出等没有对应的当前服务端操作时，可给飞书原页面，并明确支持的范围。
+
 ## 把一张实际图片发到我的飞书
 
 1. 用 `feishu_upload_image` 的 `file` 参数提供本条实际图片附件，由客户端传递可下载的文件。取得 `image_key` 后按下例调用 `feishu_write`。普通附件改用 `feishu_upload_file`，将 `body` 里的键改为 `file_key`。

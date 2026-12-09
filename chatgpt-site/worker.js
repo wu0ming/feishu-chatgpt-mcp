@@ -79,6 +79,9 @@ export default {
         ctx.waitUntil(recordActivity(env.DB, kind, identity, upstreamOutcome(backend), Date.now() - started, details));
         if (!backend.result) return Response.json(rpcResult(id, { isError: true, structuredContent: { error: details },
           content: [{ type: 'text', text: JSON.stringify(details) }] }), { headers: { 'Cache-Control': 'no-store' } });
+        if (rpc.params?.name === 'feishu_read' && [
+          'drive.files.download', 'drive.medias.download', 'drive.export_tasks.download', 'drive.documents.markdown',
+        ].includes(args?.operation)) downloadLink(backend.result, request);
         return Response.json(backend.result, { headers: { 'Cache-Control': 'no-store' } });
       }
       default: return fail(id, -32601, 'Method not found');

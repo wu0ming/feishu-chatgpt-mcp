@@ -1,0 +1,78 @@
+[
+  {
+    "name": "drive.files.download",
+    "method": "GET",
+    "route": "/open-apis/drive/v1/files/{file_token}/download",
+    "description": "Download the original uploaded file. Optional query.version selects a numeric historical version.",
+    "scopes": {"user": [["drive:file:download"]], "tenant": [["drive:file:download"]]},
+    "query": ["version"],
+    "body": ["file_name"],
+    "download": true
+  },
+  {
+    "name": "drive.files.history",
+    "method": "GET",
+    "route": "/open-apis/drive/v1/files/{file_token}/history",
+    "description": "List uploaded file versions. Use each result's version field for the download, not its display tag.",
+    "scopes": {"user": [["drive:file:download"]], "tenant": [["drive:file:download"]]},
+    "query": ["page_size", "last_edit_time", "only_tag"],
+    "body": []
+  },
+  {
+    "name": "drive.medias.download",
+    "method": "GET",
+    "route": "/open-apis/drive/v1/medias/{file_token}/download",
+    "description": "Download a document image or attachment. For protected Base attachments, pass the provider's extra object or decoded JSON string.",
+    "scopes": {"user": [["docs:document.media:download"]], "tenant": [["docs:document.media:download"]]},
+    "query": ["extra"],
+    "body": ["file_name"],
+    "download": true
+  },
+  {
+    "name": "drive.export_tasks.create",
+    "method": "POST",
+    "route": "/open-apis/drive/v1/export_tasks",
+    "description": "Start an online document export. Use type doc/docx/sheet/bitable/slides and the matching file_extension. For CSV pass the sheet or Base table ID as sub_id.",
+    "scopes": {"user": [["docs:document:export"]], "tenant": [["docs:document:export"]]},
+    "query": [],
+    "body": ["token", "type", "file_extension", "sub_id", "only_schema"]
+  },
+  {
+    "name": "drive.export_tasks.get",
+    "method": "GET",
+    "route": "/open-apis/drive/v1/export_tasks/{ticket}",
+    "description": "Check an export task using its ticket and the original document token. When job_status is 0 use result.file_token and file_name for download.",
+    "scopes": {"user": [["docs:document:export"]], "tenant": [["docs:document:export"]]},
+    "query": ["token"],
+    "body": []
+  },
+  {
+    "name": "drive.export_tasks.download",
+    "method": "GET",
+    "route": "/open-apis/drive/v1/export_tasks/file/{file_token}/download",
+    "description": "Download a completed export using its result.file_token. Pass the file name returned by the export task if available.",
+    "scopes": {"user": [["docs:document:export"]], "tenant": [["docs:document:export"]]},
+    "query": [],
+    "body": ["file_name"],
+    "download": true
+  },
+  {
+    "name": "drive.file_versions.list",
+    "method": "GET",
+    "route": "/open-apis/drive/v1/files/{file_token}/versions",
+    "description": "List named versions of a native online document using its type, such as docx or sheet.",
+    "scopes": {"user": [["drive:drive:version:readonly"]], "tenant": [["drive:drive:version:readonly"]]},
+    "query": ["obj_type", "page_size", "page_token"],
+    "body": []
+  },
+  {
+    "name": "drive.documents.markdown",
+    "method": "POST",
+    "route": "/open-apis/docs_ai/v1/documents/{document_id}/fetch",
+    "description": "Download a Docx document as Markdown. Pass path.document_id and optionally body.file_name ending in .md. This format uses the document's Markdown interface rather than creating a Drive export task.",
+    "scopes": {"user": [["docx:document:readonly"], ["docx:document"]], "tenant": [["docx:document:readonly"], ["docx:document"]]},
+    "query": [],
+    "body": ["file_name"],
+    "download": "markdown"
+  }
+]
