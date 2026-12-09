@@ -12,7 +12,7 @@
   <header class="topbar">
     <div class="wrap topbar-inner">
       <div class="brand"><span class="brand-mark" aria-hidden="true"></span>飞书 MCP</div>
-      <nav aria-label="页面导航"><a href="#overview">概览</a><a href="#diagnostics">联通测试</a><a href="#images">发送附件</a><a href="#activity">调用日志</a></nav>
+      <nav aria-label="页面导航"><a href="#overview">概览</a><a href="#diagnostics">联通测试</a><a href="#images">发送附件</a><a href="#activity">调用日志</a><a id="settings-link" href="/settings" hidden>授权与验收</a></nav>
       <span class="private-label">私有站点</span>
     </div>
   </header>
@@ -21,7 +21,7 @@
       <div class="hero">
         <div>
           <h1 id="overview-title">飞书 MCP 控制台</h1>
-          <p class="route">ChatGPT <span aria-hidden="true">/</span> Cloud Run <span aria-hidden="true">/</span> 飞书</p>
+          <p class="route">ChatGPT <span aria-hidden="true">/</span> 飞书</p>
         </div>
         <div class="hero-actions">
           <button id="refresh-status" type="button" class="button hero-button">刷新状态</button>
@@ -30,7 +30,7 @@
       </div>
       <div class="metrics" aria-label="连接状态">
         <article class="metric" id="cloud-card">
-          <div class="metric-top"><h2>Cloud Run</h2><span class="pill" data-field="badge">检查中</span></div>
+          <div class="metric-top"><h2>运行状态</h2><span class="pill" data-field="badge">检查中</span></div>
           <p class="value" data-field="value">—</p><p class="muted" data-field="detail">MCP 握手</p>
         </article>
         <article class="metric" id="tenant-card">
@@ -49,7 +49,7 @@
         <button id="run-test" type="button" class="button primary">运行只读测试</button>
       </div>
       <ol class="checks" aria-label="测试步骤">
-        <li><span class="step-dot" aria-hidden="true"></span><div><strong>Cloud Run 握手</strong><span class="step-result">待运行</span></div></li>
+        <li><span class="step-dot" aria-hidden="true"></span><div><strong>MCP 握手</strong><span class="step-result">待运行</span></div></li>
         <li><span class="step-dot" aria-hidden="true"></span><div><strong>飞书应用授权</strong><span class="step-result">待运行</span></div></li>
         <li><span class="step-dot" aria-hidden="true"></span><div><strong>飞书任务读取</strong><span class="step-result">待运行</span></div></li>
       </ol>

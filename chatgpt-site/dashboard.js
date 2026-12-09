@@ -24,7 +24,7 @@ function diagnosis(details) {
 }
 const identities = { tenant: '应用身份', user: '用户身份' };
 const outcomes = {
-  ok: '通过', configuration: '转发配置缺失', relay_auth: '转发鉴权失败', unreachable: 'Cloud Run 不可达',
+  ok: '通过', configuration: '转发配置缺失', relay_auth: '转发鉴权失败', unreachable: '服务不可达',
   protocol_error: 'MCP 响应异常', user_auth: '用户需要授权', denied: '权限拦截',
   operation_failed: '飞书检查失败', skipped: '未执行',
 };
@@ -49,19 +49,20 @@ function showMetric(id, state, badge, value, detail) {
   card.querySelector('[data-field="detail"]').textContent = detail;
 }
 
-function showStatus({ connection, tenant, user, checkedAt: time }) {
+function showStatus({ runtime, connection, tenant, user, checkedAt: time }) {
+  element('settings-link').hidden = runtime !== 'chatgpt-sites-worker';
   const connected = connection.outcome === 'ok';
   showMetric('cloud-card', connected ? 'ok' : 'bad', connected ? '已连通' : '异常',
     connected ? `${connection.ms} ms` : '—', connected ? `MCP ${connection.protocol}` : outcomes[connection.outcome]);
   showMetric('tenant-card', tenant?.ready ? 'ok' : tenant ? 'bad' : '',
     tenant?.ready ? '可用' : tenant ? '检查未通过' : '未确认', tenant?.scopes ?? '—',
     tenant?.ready ? '当前授权权限条目' : '检查应用令牌和权限白名单');
-  const batches = user?.batches.filter((batch) => batch.authorized).length ?? 0;
+  const batches = user?.batches?.filter((batch) => batch.authorized ?? (batch.status === 'authorized' && batch.missing === 0)).length ?? 0;
   const complete = user?.ready && user.scopes === user.expected && user.batches.length > 0 && batches === user.batches.length;
   showMetric('user-card', complete ? 'ok' : user ? 'warning' : '',
     complete ? '已授权' : user?.ready ? '部分授权' : '未确认',
     user?.expected == null ? '—' : `${user.scopes ?? 0} / ${user.expected}`,
-    user?.batches.length ? `已完成 ${batches} / ${user.batches.length} 批授权` : '已保存的用户授权');
+    user?.batches?.length ? `已完成 ${batches} / ${user.batches.length} 批授权` : '已保存的用户授权');
   checkedAt.textContent = `最后检查 ${timeLabel(time)}`;
 }
 

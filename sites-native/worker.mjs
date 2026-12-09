@@ -6,10 +6,14 @@ import { initResult, rpcResult, tools } from '../backend/protocol.mjs';
 import { d1Grants, encryptedRecords } from './d1-auth.mjs';
 import { apiRequest, invoke, readText, RequestFailure } from './feishu-http.mjs';
 import { largeFileFixture, verifyReads, verifyDocument } from './verify.mjs';
+import { classifyTool, failureOutcome, listActivity, recordActivity } from './activity.mjs';
 import { downloadUrl, fileDisposition, downloadTicketMs, downloadTicketPattern } from '../backend/drive-file.mjs';
 import consoleHtml from './console.html';
 import consoleCss from './console.css';
 import consoleJs from './console.js.txt';
+import dashboardHtml from '../chatgpt-site/dashboard.html';
+import dashboardCss from '../chatgpt-site/dashboard.css';
+import dashboardJs from '../chatgpt-site/dashboard.js';
 
 const { policy, operations: catalog, batches } = __FEISHU_CATALOG__;
 const operations = new Map(catalog);
@@ -18,6 +22,9 @@ const privateHeaders = { 'Cache-Control': 'private, no-store', 'X-Content-Type-O
   'Referrer-Policy': 'no-referrer' };
 const json = (value, status = 200) => Response.json(value, { status, headers: privateHeaders });
 const uploadKinds = new Map([['feishu_upload_image', 'image'], ['feishu_upload_file', 'file']]);
+const browserUploads = new Map([
+  ['/api/images', 'image'], ['/api/files', 'file'], ['/api/upload/image', 'image'], ['/api/upload/file', 'file'],
+]);
 let uploadInProgress = false;
 
 function openSession(env, viewer) {
@@ -135,7 +142,49 @@ function problem(error) {
   return { message: safe.test(error.message) ? error.message : 'Feishu operation failed', http_status: 502 };
 }
 
-async function mcp(request, env, viewer) {
+async function tracked(ctx, env, viewer, { kind, identity }, run) {
+  const start = Date.now();
+  let value, details;
+  try { value = await run(); }
+  catch (error) {
+    const id = crypto.randomUUID();
+    details = error instanceof ImageMessageError ? error.details(id) : { ...problem(error), stage: 'server', request_id: id };
+  }
+  const save = recordActivity(env.DB, viewer, kind, identity, failureOutcome(details), Date.now() - start, details);
+  if (ctx?.waitUntil) ctx.waitUntil(save);
+  else await save;
+  return { value, details };
+}
+
+async function consoleStatus(env, viewer, request, testRead = false) {
+  const start = Date.now();
+  const probe = await mcp(new Request(new URL('/mcp', request.url), {
+    method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' }),
+  }), env, viewer);
+  const protocol = (await probe.json()).result?.protocolVersion ?? null;
+  const handshake = { outcome: probe.ok && protocol ? 'ok' : 'protocol_error', ms: Date.now() - start, protocol };
+  const status = await connection(openSession(env, viewer).credentials);
+  const data = { ...status, connection: handshake, checkedAt: Date.now() };
+  if (!testRead) return data;
+
+  const tenant = { outcome: status.tenant.ready ? 'ok' : 'operation_failed', ms: Date.now() - start };
+  const readStart = Date.now();
+  let user;
+  try {
+    await callTool('feishu_read', { identity: 'user', operation: 'task.tasks.list', query: { page_size: 1 } }, env, viewer, request);
+    user = { outcome: 'ok', ms: Date.now() - readStart };
+  } catch (error) { user = { outcome: failureOutcome(problem(error)), ms: Date.now() - readStart }; }
+  const checks = [handshake, tenant, user];
+  const failed = checks.find(({ outcome }) => outcome !== 'ok');
+  const logged = await recordActivity(env.DB, viewer, 'test', null, failed?.outcome ?? 'ok', Date.now() - start);
+  return { ...data, checks, logged, checkedAt: Date.now() };
+}
+
+function browserResponse({ value, details }) {
+  return details ? json({ ...details, error: details.message, details }, details.http_status) : json(value);
+}
+
+async function mcp(request, env, viewer, ctx) {
   const fail = (id, code, message, status = 200) => json({ jsonrpc: '2.0', id, error: { code, message } }, status);
   if (request.headers.get('sec-fetch-site') === 'cross-site') return fail(null, -32001, 'Use the private Site', 403);
   let rpc;
@@ -154,47 +203,72 @@ async function mcp(request, env, viewer) {
       if (!viewer) return fail(id, -32001, 'Sign in as the Site owner', 401);
       const args = rpc.params?.arguments ?? {};
       if (typeof args !== 'object' || Array.isArray(args)) return fail(id, -32602, 'Invalid arguments');
-      try {
-        const result = await callTool(rpc.params?.name, args, env, viewer, request);
-        return json(rpcResult(id, { content: [{ type: 'text', text: JSON.stringify(result) }] }));
-      } catch (error) {
-        const details = error instanceof ImageMessageError ? error.details(crypto.randomUUID()) : problem(error);
-        return json(rpcResult(id, { isError: true, structuredContent: { error: details },
-          content: [{ type: 'text', text: JSON.stringify(details) }] }));
-      }
+      const name = rpc.params?.name;
+      const { value, details } = await tracked(ctx, env, viewer, classifyTool(name, args),
+        () => callTool(name, args, env, viewer, request));
+      return json(rpcResult(id, {
+        ...(details ? { isError: true, structuredContent: { error: details } } : {}),
+        content: [{ type: 'text', text: JSON.stringify(details ?? value) }],
+      }));
     }
     default: return fail(id, -32601, 'Method not found');
   }
 }
 
-const assets = new Map([['/', [consoleHtml, 'text/html']], ['/console.css', [consoleCss, 'text/css']],
-  ['/console.js', [consoleJs, 'text/javascript']]]);
+const assets = new Map([
+  ['/', [dashboardHtml, 'text/html']], ['/dashboard.css', [dashboardCss, 'text/css']],
+  ['/dashboard.js', [dashboardJs, 'text/javascript']],
+  ['/settings', [consoleHtml, 'text/html']], ['/console.css', [consoleCss, 'text/css']],
+  ['/console.js', [consoleJs, 'text/javascript']],
+]);
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const { pathname, origin } = new URL(request.url);
     const viewer = request.headers.get('oai-authenticated-user-id');
-    if (pathname === '/mcp' && request.method === 'POST') return mcp(request, env, viewer);
+    if (pathname === '/mcp' && request.method === 'POST') return mcp(request, env, viewer, ctx);
     if (pathname === '/healthz' && request.method === 'GET') {
       return json({ runtime: 'chatgpt-sites-worker', mcp: version, d1: Boolean(env.DB),
         configured: Boolean(env.FEISHU_APP_ID && env.FEISHU_APP_SECRET && env.TOKEN_ENCRYPTION_KEY),
         operations: operations.size });
     }
     if (!viewer) return json({ message: 'Sign in as the Site owner' }, 401);
+    if (pathname === '/backend-status' && request.method === 'GET') {
+      return json({ ready: true, protocol: version });
+    }
     if (request.method === 'GET' && assets.has(pathname)) {
       const [body, type] = assets.get(pathname);
       return new Response(body, { headers: { ...privateHeaders, 'Content-Type': type + '; charset=utf-8',
         'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'" } });
     }
     try {
-      if (pathname === '/api/status' && request.method === 'GET') return json(await connection(openSession(env, viewer).credentials));
+      if (request.method === 'GET' && pathname === '/api/status') return json(await consoleStatus(env, viewer, request));
+      if (request.method === 'GET' && pathname === '/api/activity') {
+        const entries = await listActivity(env.DB, viewer, new URL(request.url).searchParams.get('result') === 'failed');
+        return json({ entries });
+      }
       if (pathname === '/api/audit' && request.method === 'GET') return json(await openSession(env, viewer).credentials.audit());
       if (request.method !== 'POST') return json({ message: 'Not found' }, 404);
       const requestOrigin = request.headers.get('origin');
-      if (requestOrigin !== origin || request.headers.get('sec-fetch-site') === 'cross-site') {
-        throw new RequestFailure('Use the private Site console', 403);
+      const fetchSite = request.headers.get('sec-fetch-site');
+      const sameOrigin = requestOrigin === origin || ((!requestOrigin || requestOrigin === 'null') && fetchSite === 'same-origin');
+      if (!sameOrigin || fetchSite === 'cross-site') throw new RequestFailure('Use the private Site console', 403);
+      const mime = request.headers.get('content-type')?.split(';')[0];
+      if (pathname === '/api/test' && mime === 'application/json') return json(await consoleStatus(env, viewer, request, true));
+      if (pathname === '/api/drive-download' && mime === 'application/x-www-form-urlencoded') return await download(request, env, viewer);
+      if (pathname === '/api/send-image' && mime === 'application/json') {
+        const result = await tracked(ctx, env, viewer, { kind: 'write', identity: 'tenant' }, async () => {
+          let body;
+          try { body = JSON.parse(await readText(request, 2048)); }
+          catch { throw new RequestFailure('需要一项有效的图片或文件上传凭据。'); }
+          if (!body || typeof body !== 'object' || Object.keys(body).length !== 1
+              || !(Object.hasOwn(body, 'image_key') || Object.hasOwn(body, 'file_key'))) {
+            throw new RequestFailure('需要一项有效的图片或文件上传凭据。');
+          }
+          return callTool('feishu_write', { identity: 'tenant', operation: sendOperation, body }, env, viewer, request);
+        });
+        return browserResponse(result);
       }
-      if (pathname === '/api/drive-download') return await download(request, env, viewer);
       if (pathname === '/api/verify/file') {
         const { credentials } = openSession(env, viewer);
         return json(await upload(credentials, 'file', () => readUpload(
@@ -222,12 +296,14 @@ export default {
       if (auth && batches[Number(auth[2]) - 1]) {
         return json(await openSession(env, viewer).credentials[auth[1]](Number(auth[2])));
       }
-      const kind = /^\/api\/upload\/(image|file)$/.exec(pathname)?.[1];
+      const kind = browserUploads.get(pathname);
       if (kind && request.body) {
-        return json(await upload(openSession(env, viewer).credentials, kind, () => readUpload(
-          request.body, request.headers.get('content-length'), kind,
-          decodeURIComponent(request.headers.get('x-file-name') ?? ''), request.headers.get('content-type'),
-        ), 90_000));
+        return browserResponse(await tracked(ctx, env, viewer, { kind: 'upload', identity: 'tenant' }, () => {
+          const name = request.headers.get('x-file-name') ?? request.headers.get('x-upload-name') ?? '';
+          return upload(openSession(env, viewer).credentials, kind, () => readUpload(
+            request.body, request.headers.get('content-length'), kind, decodeURIComponent(name), mime,
+          ), 90_000);
+        }));
       }
       return json({ message: 'Not found' }, 404);
     } catch (error) {
