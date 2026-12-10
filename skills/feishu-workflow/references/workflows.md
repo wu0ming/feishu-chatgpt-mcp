@@ -59,9 +59,20 @@
 
 ### 下载聊天附件
 
-1. 确定聊天或话题及时间范围，用 `im.messages.list` 分页读取，直到 `has_more` 为 `false`。按公开接口返回的 `thread_id` 分页读取需要纳入的回复。发现合并转发时用 `im.messages.get` 读取子消息，以返回的子消息标识为准。
+1. 已知附件名、关键词或消息 ID 时先定位目标消息。根据实际需求读取目标会话及时间范围内的消息，找到附件即可停止分页。需要读取话题回复时，按接口返回的 `thread_id` 分页。发现合并转发时用 `im.messages.get` 展开，沿用各子消息标识。
 2. 从每页的 `data.attachments` 收集图片、普通文件、语音、视频、视频封面和富文本内嵌资源。以 `message_id`、`file_key` 和 `type` 去重。若返回文件夹，调用 `im.files.folder`，传 `path.file_key`、`query.srctype="message"`、`query.srcid=message_id` 和 `query.recursive=true`。从返回树中取实际文件项的 `file_key` 和名称，沿用原消息 ID。发现目录结果不完整时按子目录继续列出。
-3. 按聊天分页读取 im.messages.list，从 data.attachments 取同一项的 message_id、file_key、type 和可用的 file_name。用 im.messages.resources.download 默认分析图片、文本、Word、Excel 和 PowerPoint；按 next_offset 继续读取。只读图片文字时用 delivery=ocr。用户想亲自查看时用 delivery=preview 返回私有临时链接；需要浏览器下载用 link，明确要求会话原件时才用 attachment。原件和聊天图片在 Site 端支持流式传输，单件上限 100 MiB。需要取原件时直接用 attachment。整件传输被客户端中断时，使用 `delivery=part`。从 `byte_offset=0` 开始，按 `next_byte_offset` 获取下一段，直到其为 null。按偏移拼接二进制原件并核对总字节数。站内文档解析接收 24 MB 以内的输入，飞书基础 OCR 要求图片小于 5 MB。遇到 unsupported 应说明解析限制，不自动交付原件。
+3. 在 `im.messages.resources.download` 中用 `path` 传消息 ID 和文件键，用 `query.type` 传附件类型，用 `body.delivery` 选模式，有可用原文件名时用 `body.file_name` 传递。
+
+| 用途 | 模式 |
+| --- | --- |
+| 回答附件内容或做摘要 | `analyze`。有 `next_offset` 时只继续读取任务所需部分。 |
+| 修改 Office 文件、保留样式、查看公式或嵌入对象、验证原件字节 | 直接取原件。宿主能接收整件并供本任务使用时用 `attachment`，已知整件传输受限时直接用 `part`。 |
+| 从图片提取文字 | `ocr`。查看图片本身时按所需交付方式取图。 |
+| 用户在浏览器内查看或下载 | `preview` 提供私有临时预览，`link` 用于浏览器下载。 |
+
+4. 用 `part` 时从 `byte_offset=0` 开始，`byte_length` 默认 1 MiB。Site 支持更长的流式分段，整件上限为 100 MiB。客户端接收中断时，缩小 `byte_length` 后重试同一偏移；成功后再按 `next_byte_offset` 继续，直至为 `null`。按 MCP 内容块的类型取段信息和二进制资源，文本块的位置可能变化。核对各段偏移和解码后的 `part_bytes`，并在 `total_bytes` 可用时核对总长度和最终文件大小。在工具间直接保存或拼接实际二进制内容。编辑前用对应应用或解析器打开原件，Office Open XML 文件可先检查 ZIP 结构。彼此独立的附件可并行处理。
+5. 若文本分析返回 `413` 或 `unsupported`，按目标选择可用路径。需要继续编辑时直接改为取原件。只需文本时可在打开原件后本地提取，或在无法读取时说明具体限制。临时链接和文本预览可以用于各自的阅读场景。
+
 
 ## 查找妙记、会议纪要和回放
 
@@ -97,7 +108,7 @@
    }
    ```
 3. 发富文本时用 `msg_type: "post"`，在 `body.content` 传飞书富文本 JSON。发卡片时用 `msg_type: "interactive"`，在 `body.content` 传卡片 JSON 或当前应用可用的卡片模板参数。图片和文件通过 `feishu_upload_image` 或 `feishu_upload_file` 上传，上传由应用身份完成。实际发送时仍使用 `identity: "user"`，设置 `msg_type: "image"` 或 `"file"`，传 `body.image_key` 或 `body.file_key`。飞书会检查会话权限和素材归属。
-4. 给每次有意的新发送生成一个新 `uuid`。超时后优先检查目标会话，重试同一次发送时使用原来的 `uuid`。确认返回 `sent: true` 和 `message_id` 后再报告发出。用户身份发送失败时给出飞书错误码和相应限制。
+4. 给每次有意的新发送生成一个新 `uuid`。超时后优先检查目标会话，重试同一次发送时使用原来的 `uuid`。确认返回 `sent: true` 和 `message_id` 后再报告发出。发送多个文件时，可集中回读目标会话的最新消息并核对 `data.attachments` 中的消息 ID 和文件名。用户身份发送失败时给出飞书错误码和相应限制。
 
 ## 把一张实际图片发到我的飞书
 
@@ -112,4 +123,4 @@
    ```
 
 2. 以真实返回的 `message_id` 确认发送。只取得上传键时，报告已上传，按原发送授权继续。该操作发送给当前绑定账号。遇到其他收件人的需求，说明此操作的实际范围。
-3. `/mnt/data/...` 路径不会传输文件内容。如果 `attachment_input` 或 `attachment_download` 表示客户端没交付可下载附件，从该私有 Site 的「发送附件」选择实际文件。错误可归属时附上阶段和请求编号。
+3. 在支持工作区文件上传的宿主里，将实际存在的文件绝对路径传给专用工具的 `file` 文件参数，由宿主上传。普通消息里的路径字符串无法代替文件上传。如果 `attachment_input` 或 `attachment_download` 表示客户端没交付可下载附件，从该私有 Site 的「发送附件」选择实际文件。错误可归属时附上阶段和请求编号。
