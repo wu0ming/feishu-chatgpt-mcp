@@ -54,19 +54,19 @@ function contentLength(response) {
 export function attachmentRange(body) {
   const { byte_offset: start = 0, byte_length: length = 1024 * 1024 } = body;
   if (!Number.isSafeInteger(start) || start < 0 || start >= transferLimit
-      || !Number.isSafeInteger(length) || length < 1 || length > 4 * 1024 * 1024) {
-    throw new RequestFailure('Invalid attachment byte range (maximum 4 MiB per part)');
+      || !Number.isSafeInteger(length) || length < 1) {
+    throw new RequestFailure('Invalid attachment byte range');
   }
-  return { start, end: Math.min(start + length, transferLimit) };
+  return { start, end: start + Math.min(length, transferLimit - start) };
 }
 
-export async function attachmentPart(response, args, { start, end }) {
+export async function streamAttachmentPart(response, args, { start, end }, id, headers) {
   let total = contentLength(response);
   const partial = response.status === 206;
-  let position = partial ? start : 0;
-  const bytes = new Uint8Array(end - start);
+  const reader = response.body.getReader();
+  const close = (reason) => reader.cancel(reason).catch(() => {});
   let used = 0;
-  try {
+  async function* chunks() {
     if (partial) {
       const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('content-range') ?? '');
       total = Number(match?.[3]);
@@ -78,34 +78,51 @@ export async function attachmentPart(response, args, { start, end }) {
     if (total !== null && total > transferLimit) throw new RequestFailure('Attachment exceeds the 100 MiB transfer limit', 413);
     if (total !== null && start >= total) throw new RequestFailure('Attachment byte offset is outside the file', 416);
     // Some resources ignore Range and return 200. Discard preceding bytes without buffering them.
-    for await (const chunk of response.body) {
+    let position = partial ? start : 0;
+    for (;;) {
+      const { value: chunk, done } = await reader.read();
+      if (done) break;
       const from = Math.max(start - position, 0), to = Math.min(end - position, chunk.length);
-      if (to > from) {
-        bytes.set(chunk.subarray(from, to), used);
-        used += to - from;
-      }
       position += chunk.length;
       if (position > transferLimit || (total !== null && position > total) || (partial && position > end)) {
         throw new RequestFailure('Feishu returned an inconsistent attachment size', 502);
       }
+      if (to > from) {
+        used += to - from;
+        yield chunk.subarray(from, to);
+      }
       if (position > end || (position === end && total !== null)) break;
     }
-  } finally {
-    if (!response.body.locked) await response.body.cancel().catch(() => {});
+    if (total !== null && used !== Math.min(end, total) - start) {
+      throw new RequestFailure('Attachment transfer ended before the requested part was complete', 502);
+    }
+    if (total === null && position <= end) total = position;
   }
-  if (total !== null && used !== Math.min(end, total) - start) {
-    throw new RequestFailure('Attachment transfer ended before the requested part was complete', 502);
+  const source = chunks();
+  let first;
+  try {
+    first = await source.next();
+    if (first.done) throw new RequestFailure('Attachment byte offset is outside the file', 416);
+  } catch (error) {
+    await close();
+    throw error;
   }
-  if (!used) throw new RequestFailure('Attachment byte offset is outside the file', 416);
-  if (total === null && position <= end) total = position;
-  const next = start + used;
   const filename = downloadFilename(response.headers.get('content-disposition'), args.body?.file_name);
   const { message_id, file_key } = args.path;
   const uri = 'feishu-attachment://messages/' + [message_id, file_key, filename + '.' + start + '.part'].map(encodeURIComponent).join('/');
-  const info = { filename, content_type: 'part', byte_offset: start, part_bytes: used, total_bytes: total,
-    next_byte_offset: next === total ? null : next };
-  return { content: [{ type: 'text', text: JSON.stringify(info) },
-    { type: 'resource', resource: { uri, mimeType: 'application/octet-stream', blob: encode(bytes.subarray(0, used)) } }] };
+  const size = total === null ? null : Math.min(end, total) - start;
+  const metadata = () => {
+    const bytes = size ?? used;
+    const next = start + bytes;
+    return { filename, content_type: 'part', byte_offset: start, part_bytes: bytes, total_bytes: total,
+      next_byte_offset: next === total ? null : next };
+  };
+  async function* selected() {
+    yield first.value;
+    yield* source;
+  }
+  return streamBinaryResult({ id, headers, uri, mimeType: 'application/octet-stream', metadata,
+    metadataFirst: size !== null, chunks: selected(), close });
 }
 
 export async function attachmentContent(response, args) {
@@ -174,10 +191,9 @@ export async function streamAttachment(response, args, id, headers) {
   }
   const { message_id, file_key } = args.path;
   const uri = 'feishu-attachment://messages/' + [message_id, file_key, filename].map(encodeURIComponent).join('/');
-  const metadata = (size) => JSON.stringify({ type: 'text', text: JSON.stringify({
-    filename, mime_type: mimeType, size_bytes: size, content_type: original ? 'resource' : 'image',
-  }) });
   const initialSize = done ? count : expected;
+  const metadata = () => ({ filename, mime_type: mimeType, size_bytes: initialSize ?? count,
+    content_type: original ? 'resource' : 'image' });
   async function* chunks() {
     yield* buffered;
     buffered.length = 0;
@@ -186,15 +202,21 @@ export async function streamAttachment(response, args, id, headers) {
       if (chunk?.length) yield chunk;
     }
   }
+  return streamBinaryResult({ id, headers, uri: original ? uri : null, mimeType, metadata,
+    metadataFirst: initialSize !== null, chunks: chunks(), close: (reason) => reader.cancel(reason).catch(() => {}) });
+}
+
+function streamBinaryResult({ id, headers, uri, mimeType, metadata, metadataFirst, chunks, close }) {
+  const metadataBlock = () => JSON.stringify({ type: 'text', text: JSON.stringify(metadata()) });
   async function* jsonParts() {
     try {
       yield '{"jsonrpc":"2.0","id":' + JSON.stringify(id) + ',"result":{"content":[';
-      if (initialSize !== null) yield metadata(initialSize) + ',';
+      if (metadataFirst) yield metadataBlock() + ',';
       const mime = JSON.stringify(mimeType);
-      yield original ? '{"type":"resource","resource":{"uri":' + JSON.stringify(uri) + ',"mimeType":' + mime + ',"blob":"'
+      yield uri ? '{"type":"resource","resource":{"uri":' + JSON.stringify(uri) + ',"mimeType":' + mime + ',"blob":"'
         : '{"type":"image","mimeType":' + mime + ',"data":"';
       let tail = new Uint8Array();
-      for await (const chunk of chunks()) {
+      for await (const chunk of chunks) {
         let start = 0;
         if (tail.length) {
           const joined = new Uint8Array(Math.min(3, tail.length + chunk.length));
@@ -209,11 +231,11 @@ export async function streamAttachment(response, args, id, headers) {
         tail = chunk.slice(end);
       }
       if (tail.length) yield encode(tail);
-      yield original ? '"}}' : '"}';
-      if (initialSize === null) yield ',' + metadata(count);
+      yield uri ? '"}}' : '"}';
+      if (!metadataFirst) yield ',' + metadataBlock();
       yield ']}}';
     } finally {
-      await reader.cancel().catch(() => {});
+      await close();
     }
   }
   const parts = jsonParts();
@@ -233,7 +255,7 @@ export async function streamAttachment(response, args, id, headers) {
     },
     async cancel(reason) {
       finish(new RequestFailure('Attachment transfer cancelled', 499));
-      await reader.cancel(reason).catch(() => {});
+      await close(reason);
       await parts.return();
     },
   });

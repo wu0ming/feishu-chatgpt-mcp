@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { d1Grants, encryptedRecords } from './d1-auth.mjs';
 import { apiRequest, invoke } from './feishu-http.mjs';
 import { listActivity, recordActivity } from './activity.mjs';
-import { attachmentPart, attachmentRange, streamAttachment } from './attachment-content.mjs';
+import { attachmentRange, streamAttachment, streamAttachmentPart } from './attachment-content.mjs';
 import worker from '../dist/server/index.js';
 
 test('attachment parts reassemble identically with or without HTTP Range and reject incomplete ranges', async () => {
@@ -20,19 +20,50 @@ test('attachment parts reassemble identically with or without HTTP Range and rej
       const stop = Math.min(file.length, range.end);
       const response = ranged ? new Response(file.subarray(offset, stop), { status: 206,
         headers: { 'Content-Range': 'bytes ' + offset + '-' + (stop - 1) + '/' + file.length } }) : new Response(file);
-      const { content } = await attachmentPart(response, args, range);
-      const meta = JSON.parse(content[0].text);
+      const { attachmentResponse, transferDone } = await streamAttachmentPart(response, args, range, 1, {});
+      const { result: { content } } = await attachmentResponse.json();
+      assert.equal(await transferDone, null);
+      const meta = JSON.parse(content.find(({ type }) => type === 'text').text);
       assert.equal(meta.byte_offset, offset);
-      pieces.push(Buffer.from(content[1].resource.blob, 'base64'));
+      pieces.push(Buffer.from(content.find(({ type }) => type === 'resource').resource.blob, 'base64'));
       offset = meta.next_byte_offset;
       if (offset === null) assert.equal(meta.total_bytes, file.length);
     } while (offset !== null);
     assert.deepEqual(Buffer.concat(pieces), file);
   }
   const range = attachmentRange({ byte_offset: 2, byte_length: 5 });
-  await assert.rejects(attachmentPart(new Response(file.subarray(2, 4), { status: 206,
-    headers: { 'Content-Range': 'bytes 2-6/16' } }), args, range), /complete/);
+  const broken = await streamAttachmentPart(new Response(file.subarray(2, 4), { status: 206,
+    headers: { 'Content-Range': 'bytes 2-6/16' } }), args, range, 2, {});
+  await assert.rejects(broken.attachmentResponse.json(), /complete/);
+  assert.match((await broken.transferDone).message, /complete/);
   assert.throws(() => attachmentRange({ byte_offset: -1 }), /Invalid/);
+});
+
+test('a requested part above 4 MiB streams original bytes and clamps only to the file transfer limit', async () => {
+  const start = 3;
+  const total = 29_000_000;
+  const range = attachmentRange({ byte_offset: start, byte_length: Number.MAX_SAFE_INTEGER });
+  assert.deepEqual(range, { start, end: 100 * 1024 * 1024 });
+  const block = Buffer.alloc(131_071, 0xa7);
+  const expected = createHash('sha256');
+  let sent = start;
+  const upstream = new ReadableStream({ pull(controller) {
+    if (sent === total) return controller.close();
+    const bytes = block.subarray(0, total - sent);
+    sent += bytes.length;
+    expected.update(bytes);
+    controller.enqueue(bytes);
+  } });
+  const args = { path: { message_id: 'om_test', file_key: 'file_test' }, body: { file_name: 'qa.bin' } };
+  const { attachmentResponse, transferDone } = await streamAttachmentPart(new Response(upstream, { status: 206,
+    headers: { 'Content-Range': `bytes ${start}-${total - 1}/${total}` } }), args, range, 1, {});
+  const { result: { content } } = await attachmentResponse.json();
+  assert.equal(await transferDone, null);
+  assert.deepEqual(JSON.parse(content[0].text), { filename: 'qa.bin', content_type: 'part', byte_offset: start,
+    part_bytes: total - start, total_bytes: total, next_byte_offset: null });
+  const bytes = Buffer.from(content[1].resource.blob, 'base64');
+  assert.equal(bytes.length, total - start);
+  assert.equal(createHash('sha256').update(bytes).digest('hex'), expected.digest('hex'));
 });
 
 test('original file stream transfers 100 MiB exactly and rejects a truncated upstream body', async () => {
@@ -279,6 +310,10 @@ test('chat reads enumerate attachments and download original bytes with the exis
     }
     if (url.pathname.endsWith('/om_file/resources/file_fixture')) {
       assert.equal(url.searchParams.get('type'), 'file');
+      if (options.headers.Range) {
+        assert.equal(options.headers.Range, 'bytes=2-104857599');
+        return Response.json({ code: 234046 }, { status: 400 });
+      }
       return new Response(fileBytes, { headers: { 'Content-Type': 'application/octet-stream',
         'Content-Disposition': "attachment; filename*=UTF-8''%E6%B5%8B%E8%AF%95.dat" } });
     }
@@ -361,6 +396,13 @@ test('chat reads enumerate attachments and download original bytes with the exis
   assert.equal(JSON.parse(file.content[0].text).filename, '\u6d4b\u8bd5.dat');
   assert.equal(file.content[1].type, 'resource');
   assert.deepEqual(Uint8Array.from(Buffer.from(file.content[1].resource.blob, 'base64')), fileBytes);
+  const finalPart = await call('im.messages.resources.download', { path: { message_id: 'om_file', file_key: 'file_fixture' },
+    query: { type: 'file' }, body: { delivery: 'part', byte_offset: 2, byte_length: 100 * 1024 * 1024 } });
+  const partInfo = JSON.parse(finalPart.content.find(({ type }) => type === 'text').text);
+  assert.equal(partInfo.next_byte_offset, null);
+  assert.equal(partInfo.total_bytes, fileBytes.length);
+  const partData = finalPart.content.find(({ type }) => type === 'resource').resource.blob;
+  assert.deepEqual(Uint8Array.from(Buffer.from(partData, 'base64')), fileBytes.subarray(2));
   const tooLarge = await call('im.messages.resources.download', { path: { message_id: 'om_file', file_key: 'file_large' },
     query: { type: 'file' }, body: { delivery: 'attachment' } });
   assert.equal(tooLarge.isError, true);

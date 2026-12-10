@@ -5,7 +5,7 @@ import { ImageMessageError, imageMessages, messageResource, readChatGPTAttachmen
 import { initResult, rpcResult, tools } from '../backend/protocol.mjs';
 import { d1Grants, encryptedRecords } from './d1-auth.mjs';
 import { apiRequest, invoke, readText, RequestFailure } from './feishu-http.mjs';
-import { attachmentContent, attachmentPart, attachmentRange, attachmentText, streamAttachment } from './attachment-content.mjs';
+import { attachmentContent, attachmentRange, attachmentText, streamAttachment, streamAttachmentPart } from './attachment-content.mjs';
 import { largeFileFixture, verifyReads, verifyDocument } from './verify.mjs';
 import { classifyTool, failureOutcome, listActivity, recordActivity } from './activity.mjs';
 import { downloadUrl, fileDisposition, downloadTicketMs, downloadTicketPattern } from '../backend/drive-file.mjs';
@@ -97,7 +97,7 @@ async function callTool(name, args, env, viewer, request, rpcId = null) {
       const range = attachmentRange(args.body);
       const response = await fetchDownload(operation, args, grant.token, request.signal, 300_000,
         args.query.type === 'file' ? range : undefined);
-      return { attachmentResult: await attachmentPart(response, args, range) };
+      return streamAttachmentPart(response, args, range, rpcId, privateHeaders);
     }
     if (delivery === 'ocr') {
       if (args.query?.type !== 'image') throw new RequestFailure('Image recognition requires query.type=image');
@@ -183,6 +183,10 @@ async function fetchDownload(operation, args, token, signal, timeout, range) {
     if (/^application\/json\b/i.test(result.headers.get('content-type') ?? '')) {
       try { code = JSON.parse(await readText(result, 16_384)).code; } catch { /* Keep the HTTP status. */ }
     } else await result.body?.cancel().catch(() => {});
+    // Feishu may reject a range ending beyond EOF. Stream and trim the full response on that error.
+    if (range && (code === 234046 || result.status === 416)) {
+      return fetchDownload(operation, args, token, options.signal, timeout);
+    }
     throw new RequestFailure('Feishu did not return a downloadable file', result.ok ? 502 : result.status, code);
   }
   return result;
