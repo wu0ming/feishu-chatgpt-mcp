@@ -1,11 +1,73 @@
 import { DatabaseSync } from 'node:sqlite';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { d1Grants, encryptedRecords } from './d1-auth.mjs';
 import { apiRequest, invoke } from './feishu-http.mjs';
 import { listActivity, recordActivity } from './activity.mjs';
+import { attachmentPart, attachmentRange, streamAttachment } from './attachment-content.mjs';
 import worker from '../dist/server/index.js';
+
+test('attachment parts reassemble identically with or without HTTP Range and reject incomplete ranges', async () => {
+  const file = Buffer.from('0123456789abcdef');
+  const args = { path: { message_id: 'om_test', file_key: 'file_test' }, body: { file_name: 'qa.txt' } };
+  for (const ranged of [true, false]) {
+    let offset = 0;
+    const pieces = [];
+    do {
+      const range = attachmentRange({ byte_offset: offset, byte_length: 5 });
+      const stop = Math.min(file.length, range.end);
+      const response = ranged ? new Response(file.subarray(offset, stop), { status: 206,
+        headers: { 'Content-Range': 'bytes ' + offset + '-' + (stop - 1) + '/' + file.length } }) : new Response(file);
+      const { content } = await attachmentPart(response, args, range);
+      const meta = JSON.parse(content[0].text);
+      assert.equal(meta.byte_offset, offset);
+      pieces.push(Buffer.from(content[1].resource.blob, 'base64'));
+      offset = meta.next_byte_offset;
+      if (offset === null) assert.equal(meta.total_bytes, file.length);
+    } while (offset !== null);
+    assert.deepEqual(Buffer.concat(pieces), file);
+  }
+  const range = attachmentRange({ byte_offset: 2, byte_length: 5 });
+  await assert.rejects(attachmentPart(new Response(file.subarray(2, 4), { status: 206,
+    headers: { 'Content-Range': 'bytes 2-6/16' } }), args, range), /complete/);
+  assert.throws(() => attachmentRange({ byte_offset: -1 }), /Invalid/);
+});
+
+test('original file stream transfers 100 MiB exactly and rejects a truncated upstream body', async () => {
+  const total = 100 * 1024 * 1024;
+  const block = Buffer.alloc(128 * 1024, 0xa7);
+  const expected = createHash('sha256');
+  let remaining = total;
+  const upstream = new ReadableStream({ pull(controller) {
+    if (!remaining) return controller.close();
+    expected.update(block);
+    controller.enqueue(block);
+    remaining -= block.byteLength;
+  } });
+  const args = { path: { message_id: 'om_test', file_key: 'file_test' }, body: { delivery: 'attachment' } };
+  const { attachmentResponse, transferDone } = await streamAttachment(
+    new Response(upstream, { headers: { 'Content-Length': String(total) } }), args, 4, {});
+  const actual = createHash('sha256');
+  let inside = false, decoded = 0;
+  for await (const chunk of attachmentResponse.body) {
+    const text = Buffer.from(chunk).toString();
+    if (text.endsWith('"blob":"')) inside = true;
+    else if (text.startsWith('"')) inside = false;
+    else if (inside) {
+      const bytes = Buffer.from(text, 'base64');
+      actual.update(bytes);
+      decoded += bytes.length;
+    }
+  }
+  assert.equal(await transferDone, null);
+  assert.equal(decoded, total);
+  assert.equal(actual.digest('hex'), expected.digest('hex'));
+  const broken = await streamAttachment(new Response(block, { headers: { 'Content-Length': String(total) } }), args, 5, {});
+  await assert.rejects(broken.attachmentResponse.arrayBuffer(), /ended before/);
+  assert.match((await broken.transferDone).message, /ended before/);
+});
 
 test('D1 serializes refresh, keeps encrypted state, and binds it to the Site user', async () => {
   const sqlite = new DatabaseSync(':memory:');
@@ -192,7 +254,25 @@ test('chat reads enumerate attachments and download original bytes with the exis
   const bytes = Uint8Array.from(Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/tWoAAAAASUVORK5CYII=', 'base64'));
   const fileBytes = Uint8Array.of(0, 99, 128, 255);
-  const upstream = t.mock.method(globalThis, 'fetch', async (url, options) => {
+  const largeImage = Buffer.alloc(6_200_003, 0x9a);
+  largeImage.set(bytes);
+  const scopes = JSON.parse(readFileSync(new URL('../backend/scope-allowlist.json', import.meta.url), 'utf8')).scopes;
+  const upstream = t.mock.method(globalThis, 'fetch', async (input, options) => {
+    const url = new URL(input);
+    if (url.pathname === '/open-apis/auth/v3/tenant_access_token/internal') {
+      return Response.json({ code: 0, tenant_access_token: 'ocr-tenant-fixture' });
+    }
+    if (url.pathname === '/open-apis/application/v6/applications/cli_fixture') {
+      return Response.json({ code: 0, data: { app: { scopes: scopes.tenant.map((scope) => ({
+        scope, token_types: ['tenant'],
+      })) } } });
+    }
+    if (url.pathname === '/open-apis/optical_char_recognition/v1/image/basic_recognize') {
+      assert.equal(options.headers.Authorization, 'Bearer ocr-tenant-fixture');
+      assert.equal(options.method, 'POST');
+      assert.deepEqual(Buffer.from(JSON.parse(options.body).image, 'base64'), Buffer.from(bytes));
+      return Response.json({ code: 0, data: { text_list: ['OCR fixture'] } });
+    }
     assert.equal(options.headers.Authorization, 'Bearer user-fixture');
     if (url.pathname === '/open-apis/im/v1/messages') {
       return Response.json({ code: 0, data: { items: messages, has_more: true, page_token: 'next' } });
@@ -203,7 +283,18 @@ test('chat reads enumerate attachments and download original bytes with the exis
         'Content-Disposition': "attachment; filename*=UTF-8''%E6%B5%8B%E8%AF%95.dat" } });
     }
     if (url.pathname.endsWith('/om_file/resources/file_large')) {
-      return new Response(fileBytes, { headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': '4000001' } });
+      return new Response(fileBytes, { headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': '104857601' } });
+    }
+    if (url.pathname.endsWith('/om_image/resources/img_large')) {
+      let cursor = 0;
+      return new Response(new ReadableStream({
+        pull(controller) {
+          if (cursor === largeImage.length) return controller.close();
+          const end = Math.min(largeImage.length, cursor + (cursor < 8 ? 1 : 32_771));
+          controller.enqueue(largeImage.subarray(cursor, end));
+          cursor = end;
+        },
+      }), { headers: { 'Content-Type': 'application/octet-stream' } });
     }
     assert.equal(url.href, 'https://open.feishu.cn/open-apis/im/v1/messages/om_image/resources/img_fixture?type=image');
     return new Response(bytes, { headers: { 'Content-Type': 'image/png',
@@ -240,20 +331,48 @@ test('chat reads enumerate attachments and download original bytes with the exis
   assert.equal(actual.status, 200);
   assert.match(actual.headers.get('content-disposition'), /original\.png/);
   assert.deepEqual(new Uint8Array(await actual.arrayBuffer()), bytes);
-  const image = await call('im.messages.resources.download', { path, query: { type } });
+  const analyzed = await call('im.messages.resources.download', { path, query: { type } });
+  assert.equal(analyzed.content[1].type, 'image');
+  assert.deepEqual(Uint8Array.from(Buffer.from(analyzed.content[1].data, 'base64')), bytes);
+  const viewed = await call('im.messages.resources.download', { path, query: { type }, body: { delivery: 'preview' } });
+  const previewTicket = new URLSearchParams(new URL(JSON.parse(viewed.content[0].text).preview_url).hash.slice(1)).get('preview');
+  const previewPost = (viewer) => new Request(origin + '/api/drive-download', { method: 'POST',
+    headers: { origin, 'oai-authenticated-user-id': viewer }, body: new URLSearchParams({ ticket: previewTicket }) });
+  assert.equal((await worker.fetch(previewPost('other'), env)).status, 400);
+  const previewResponse = await worker.fetch(previewPost('owner'), env);
+  assert.equal(previewResponse.status, 200);
+  assert.match(previewResponse.headers.get('content-disposition'), /^inline/);
+  assert.deepEqual(new Uint8Array(await previewResponse.arrayBuffer()), bytes);
+  const image = await call('im.messages.resources.download', { path, query: { type }, body: { delivery: 'attachment' } });
   assert.deepEqual(JSON.parse(image.content[0].text), { filename: 'original.png', mime_type: 'image/png',
     size_bytes: bytes.length, content_type: 'resource' });
   assert.equal(image.content[1].type, 'resource');
   assert.equal(image.content[1].resource.mimeType, 'image/png');
   assert.match(image.content[1].resource.uri, /\/original\.png$/);
   assert.deepEqual(Uint8Array.from(Buffer.from(image.content[1].resource.blob, 'base64')), bytes);
+  const ocr = await call('im.messages.resources.download', { path, query: { type }, body: { delivery: 'ocr' } });
+  assert.equal(ocr.content.length, 1);
+  assert.equal(ocr.content[0].type, 'text');
+  assert.deepEqual(JSON.parse(ocr.content[0].text), { ok: true, identity: 'user', data: { text_list: ['OCR fixture'] } });
+  const invalidOcr = await call('im.messages.resources.download', { path, query: { type: 'file' }, body: { delivery: 'ocr' } });
+  assert.equal(invalidOcr.structuredContent.error.http_status, 400);
   const file = await call('im.messages.resources.download', { path: { message_id: 'om_file', file_key: 'file_fixture' },
-    query: { type: 'file' } });
+    query: { type: 'file' }, body: { delivery: 'attachment' } });
   assert.equal(JSON.parse(file.content[0].text).filename, '\u6d4b\u8bd5.dat');
   assert.equal(file.content[1].type, 'resource');
   assert.deepEqual(Uint8Array.from(Buffer.from(file.content[1].resource.blob, 'base64')), fileBytes);
   const tooLarge = await call('im.messages.resources.download', { path: { message_id: 'om_file', file_key: 'file_large' },
-    query: { type: 'file' } });
+    query: { type: 'file' }, body: { delivery: 'attachment' } });
   assert.equal(tooLarge.isError, true);
   assert.equal(tooLarge.structuredContent.error.http_status, 413);
+  for (const delivery of ['attachment', 'analyze']) {
+    const streamed = await call('im.messages.resources.download', {
+      path: { message_id: 'om_image', file_key: 'img_large' }, query: { type: 'image' }, body: { delivery },
+    });
+    const meta = JSON.parse(streamed.content.find(part => part.type === 'text').text);
+    assert.equal(meta.mime_type, 'image/png');
+    assert.equal(meta.size_bytes, largeImage.length);
+    const block = streamed.content.find(part => part.type !== 'text');
+    assert.deepEqual(Buffer.from(block.resource?.blob ?? block.data, 'base64'), largeImage);
+  }
 });

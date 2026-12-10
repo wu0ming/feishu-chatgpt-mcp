@@ -5,7 +5,7 @@ import { ImageMessageError, imageMessages, messageResource, readChatGPTAttachmen
 import { initResult, rpcResult, tools } from '../backend/protocol.mjs';
 import { d1Grants, encryptedRecords } from './d1-auth.mjs';
 import { apiRequest, invoke, readText, RequestFailure } from './feishu-http.mjs';
-import { attachmentContent } from './attachment-content.mjs';
+import { attachmentContent, attachmentPart, attachmentRange, attachmentText, streamAttachment } from './attachment-content.mjs';
 import { largeFileFixture, verifyReads, verifyDocument } from './verify.mjs';
 import { classifyTool, failureOutcome, listActivity, recordActivity } from './activity.mjs';
 import { downloadUrl, fileDisposition, downloadTicketMs, downloadTicketPattern } from '../backend/drive-file.mjs';
@@ -70,7 +70,7 @@ async function getOperation(args, writes, credentials) {
   return { operation, grant };
 }
 
-async function callTool(name, args, env, viewer, request) {
+async function callTool(name, args, env, viewer, request, rpcId = null) {
   if (name === 'feishu_list_operations') return listOperations(operations, args);
   const { credentials, cipher, ticketContext } = openSession(env, viewer);
   if (name === 'feishu_connection_status') return connection(credentials);
@@ -87,18 +87,38 @@ async function callTool(name, args, env, viewer, request) {
   if (args.body?.file_name !== undefined && (typeof args.body.file_name !== 'string' || args.body.file_name.length > 180)) {
     throw new RequestFailure('Invalid download filename');
   }
-  if (operation.name === messageDownload && args.body?.delivery !== 'link') {
-    if (args.body?.delivery !== undefined && args.body.delivery !== 'attachment') {
+  if ((args.body?.byte_offset !== undefined || args.body?.byte_length !== undefined) && args.body.delivery !== 'part') {
+    throw new RequestFailure('Byte offsets require delivery=part');
+  }
+  const preview = operation.name === messageDownload && args.body?.delivery === 'preview';
+  if (operation.name === messageDownload && args.body?.delivery !== 'link' && !preview) {
+    const { delivery = 'analyze' } = args.body ?? {};
+    if (delivery === 'part') {
+      const range = attachmentRange(args.body);
+      const response = await fetchDownload(operation, args, grant.token, request.signal, 300_000,
+        args.query.type === 'file' ? range : undefined);
+      return { attachmentResult: await attachmentPart(response, args, range) };
+    }
+    if (delivery === 'ocr') {
+      if (args.query?.type !== 'image') throw new RequestFailure('Image recognition requires query.type=image');
+      const appGrant = args.identity === 'tenant' ? grant : await credentials.get('tenant');
+      const response = await fetchDownload(operation, args, grant.token, request.signal, 30_000);
+      return { ok: true, identity: args.identity === 'tenant' ? 'bot' : 'user', data: await attachmentText(response, appGrant) };
+    }
+    if (delivery !== 'attachment' && delivery !== 'analyze') {
       throw new RequestFailure('Invalid attachment delivery');
     }
-    const response = await fetchDownload(operation, args, grant.token, request.signal, 30_000);
+    const response = await fetchDownload(operation, args, grant.token, request.signal, 300_000);
+    if (delivery === 'attachment' || args.query?.type === 'image') {
+      return streamAttachment(response, args, rpcId, privateHeaders);
+    }
     return { attachmentResult: await attachmentContent(response, args) };
   }
   const ticket = await cipher.seal({ args, expires: Date.now() + downloadTicketMs }, ticketContext);
   if (!downloadTicketPattern.test(ticket)) throw new RequestFailure('Download link exceeds the permitted size');
   const url = new URL('/', request.url);
-  url.hash = new URLSearchParams({ download: ticket }).toString();
-  return { download_url: url.href, expires_in_seconds: downloadTicketMs / 1_000 };
+  url.hash = new URLSearchParams({ [preview ? 'preview' : 'download']: ticket }).toString();
+  return { [preview ? 'preview_url' : 'download_url']: url.href, expires_in_seconds: downloadTicketMs / 1_000 };
 }
 
 async function download(request, env, viewer) {
@@ -116,6 +136,19 @@ async function download(request, env, viewer) {
   const headers = { ...privateHeaders, 'Content-Type': 'application/octet-stream',
     'Content-Disposition': fileDisposition(result.headers.get('content-disposition'),
       args.body?.file_name || (markdown ? 'feishu-document.md' : undefined)) };
+  if (operation.name === messageDownload && args.body?.delivery === 'preview') {
+    const mime = result.headers.get('content-type')?.split(';')[0].toLowerCase();
+    const fileName = decodeURIComponent(headers['Content-Disposition'].split("UTF-8''")[1]);
+    const type = ({ png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp',
+      gif: 'image/gif', pdf: 'application/pdf', txt: 'text/plain', md: 'text/plain', csv: 'text/plain' })[fileName.split('.').pop().toLowerCase()];
+    const safe = ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'application/pdf', 'text/plain'];
+    const previewMime = safe.includes(mime) ? mime : type;
+    if (typeof previewMime === 'string' && safe.includes(previewMime)) {
+      headers['Content-Type'] = previewMime;
+      headers['Content-Disposition'] = headers['Content-Disposition'].replace(/^attachment/, 'inline');
+      headers['Content-Security-Policy'] = "sandbox; default-src 'none'";
+    }
+  }
   if (markdown) {
     const payload = JSON.parse(await readText(result, 24_000_000));
     const document = payload.data?.document;
@@ -129,11 +162,15 @@ async function download(request, env, viewer) {
   return new Response(result.body, { headers });
 }
 
-async function fetchDownload(operation, args, token, signal, timeout) {
+async function fetchDownload(operation, args, token, signal, timeout, range) {
   const { route } = invocationParts(operation, args);
   const url = downloadUrl(route, args.query);
   const options = apiRequest(operation, { ...args, query: {} }, token,
     AbortSignal.any([signal, AbortSignal.timeout(timeout)])).options;
+  if (range) {
+    options.headers.Range = 'bytes=' + range.start + '-' + (range.end - 1);
+    options.headers['Accept-Encoding'] = 'identity';
+  }
   const markdown = operation.download === 'markdown';
   if (markdown) {
     options.body = JSON.stringify({ format: 'markdown', export_option: { export_block_id: false, export_style_attrs: false },
@@ -167,9 +204,11 @@ async function tracked(ctx, env, viewer, { kind, identity }, run) {
     const id = crypto.randomUUID();
     details = error instanceof ImageMessageError ? error.details(id) : { ...problem(error), stage: 'server', request_id: id };
   }
-  const save = recordActivity(env.DB, viewer, kind, identity, failureOutcome(details), Date.now() - start, details);
+  const record = (outcome) => recordActivity(env.DB, viewer, kind, identity, failureOutcome(outcome), Date.now() - start, outcome);
+  const save = value?.transferDone ? value.transferDone.then((error) => record(error
+    ? { ...problem(error), stage: 'attachment_download', request_id: crypto.randomUUID() } : null)) : record(details);
   if (ctx?.waitUntil) ctx.waitUntil(save);
-  else await save;
+  else if (!value?.transferDone) await save;
   return { value, details };
 }
 
@@ -222,7 +261,8 @@ async function mcp(request, env, viewer, ctx) {
       if (typeof args !== 'object' || Array.isArray(args)) return fail(id, -32602, 'Invalid arguments');
       const name = rpc.params?.name;
       const { value, details } = await tracked(ctx, env, viewer, classifyTool(name, args),
-        () => callTool(name, args, env, viewer, request));
+        () => callTool(name, args, env, viewer, request, id));
+      if (value?.attachmentResponse) return value.attachmentResponse;
       if (name === 'feishu_read' && args.operation === messageDownload && value?.attachmentResult) {
         return json(rpcResult(id, value.attachmentResult));
       }

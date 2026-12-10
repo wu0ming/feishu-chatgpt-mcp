@@ -195,7 +195,7 @@ async function runFeishuAcceptance(call, options) {
       const { attachments } = await read('im.messages.get', { path: { message_id } });
       const { file_key, type } = need(attachments?.find((item) => item.message_id === message_id), '附件索引');
       const { content, data } = await request('read', { identity: 'user', operation: 'im.messages.resources.download',
-        path: { message_id, file_key }, query: { type } });
+        path: { message_id, file_key }, query: { type }, body: { delivery: 'attachment' } });
       expect(content.find((part) => part.type === 'resource')?.resource?.blob === fixtures[kind].base64, 'MCP 返回的文件字节与合成原件不同');
       return `${data.size_bytes} 字节，与上传原件一致`;
     });

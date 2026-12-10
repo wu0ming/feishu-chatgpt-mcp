@@ -108,6 +108,8 @@ flowchart LR
 
 ## 实际环境验收
 
+2026 年 12 月 10 日用绑定账号的飞书自聊验证大附件。ChatGPT 网页版收到一个完整的 29,000,000 字节原件，在会话中计算的 SHA-256 与生成样本一致。Codex 连接器单次读取同一文件时中断，使用 `delivery=part` 分 7 段取回后，每个字节都与样本一致。本地另以 100 MiB 合成文件验证了站点传输上限和截断检测。本次自动化测试 **21/21 项通过**。[附件接口与大小限制](sites-native/README.md)
+
 2026 年 12 月 9 日在私有 ChatGPT Sites 环境验证。首轮全套验收有 27 项通过，任务新建与完成是唯一缺项。补齐后在 Sites v13 用现有授权定向复验通过。两轮合计 **28/28 项通过**。开发环境的自动化测试 **16/16 项通过**。
 
 | 范围 | 用例数 | 实测结果 |
@@ -133,7 +135,7 @@ npm test
 Pop-Location
 npm ci --prefix sites-native
 node sites-native/build.mjs
-node --test sites-native/worker.test.mjs
+node --test sites-native/worker.test.mjs sites-native/document-content.test.mjs
 node chatgpt-site/build.mjs
 node --check chatgpt-site/dist/server/index.js
 node --test chatgpt-site/dashboard.test.mjs

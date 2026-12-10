@@ -61,7 +61,7 @@
 
 1. 确定聊天或话题及时间范围，用 `im.messages.list` 分页读取，直到 `has_more` 为 `false`。按公开接口返回的 `thread_id` 分页读取需要纳入的回复。发现合并转发时用 `im.messages.get` 读取子消息，以返回的子消息标识为准。
 2. 从每页的 `data.attachments` 收集图片、普通文件、语音、视频、视频封面和富文本内嵌资源。以 `message_id`、`file_key` 和 `type` 去重。若返回文件夹，调用 `im.files.folder`，传 `path.file_key`、`query.srctype="message"`、`query.srcid=message_id` 和 `query.recursive=true`。从返回树中取实际文件项的 `file_key` 和名称，沿用原消息 ID。发现目录结果不完整时按子目录继续列出。
-3. 用 `feishu_read` 执行 `im.messages.resources.download`，传 `path.message_id` 和 `path.file_key`，图片的 `image_key` 也填入 `path.file_key`。`query.type` 传 `image` 或 `file`。文件名已知时可传 `body.file_name`。原生版默认把单件 4 MB 以内的原始字节作为文件交给宿主。图片也通过这个文件通道传输。要分析图片时，用宿主的文件或图像工具打开收到的文件，再根据画面回答。若只收到文件名或传输失败，说明本次未拿到文件。只有用户要求浏览器下载时才传 `body.delivery: "link"`。单件失败时继续其余文件，报告飞书错误和未完成项。飞书消息资源接口支持单件 100 MB 以内的资源，表情包不支持下载。
+3. 按聊天分页读取 im.messages.list，从 data.attachments 取同一项的 message_id、file_key、type 和可用的 file_name。用 im.messages.resources.download 默认分析图片、文本、Word、Excel 和 PowerPoint；按 next_offset 继续读取。只读图片文字时用 delivery=ocr。用户想亲自查看时用 delivery=preview 返回私有临时链接；需要浏览器下载用 link，明确要求会话原件时才用 attachment。原件和聊天图片在 Site 端支持流式传输，单件上限 100 MiB。需要取原件时直接用 attachment。整件传输被客户端中断时，使用 `delivery=part`。从 `byte_offset=0` 开始，按 `next_byte_offset` 获取下一段，直到其为 null。按偏移拼接二进制原件并核对总字节数。站内文档解析接收 24 MB 以内的输入，飞书基础 OCR 要求图片小于 5 MB。遇到 unsupported 应说明解析限制，不自动交付原件。
 
 ## 查找妙记、会议纪要和回放
 

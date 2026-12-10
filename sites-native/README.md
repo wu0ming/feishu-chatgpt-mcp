@@ -24,6 +24,12 @@ flowchart LR
   Secrets["Sites 加密变量"] --> Worker
 ```
 
+只需要读取聊天截图里的文字时，用 `feishu_read` 调用 `im.messages.resources.download`，提供同一附件的 `message_id` 和 `file_key`，设置 `query.type` 为 `image`、`body.delivery` 为 `ocr`。站点沿用读取消息的身份获取图片，再调用已授权的飞书图片识别接口，返回 `data.text_list`。飞书基础 OCR 要求输入图片小于 5 MB。需要看原图或传输原件时，显式使用 `body.delivery=attachment`。[飞书图片文字识别 API](https://open.feishu.cn/document/server-docs/ai/optical_char_recognition-v1/basic_recognize)
+
+原件和聊天图片按流传输，站点最多接收单件 100 MiB。飞书消息资源接口也会校验文件大小。需要一份完整附件时传 `body.delivery=attachment`。支持按字节恢复传输。整件传输被客户端中断时，使用 `delivery=part`。从 `byte_offset=0` 开始，按 `next_byte_offset` 获取下一段，直到其为 null。按偏移拼接二进制原件并核对总字节数。每段默认 1 MiB，可用 `byte_length` 指定最多 4 MiB。站点会核对已知的文件长度，传输中断时返回失败。Office 和文本的站内解析支持 24 MB 以内的输入，提取结果按页返回。[飞书消息资源接口](https://open.feishu.cn/document/server-docs/im-v1/message/get-2)
+
+默认读取聊天附件可返回图像，或以纯文本提取 TXT、CSV、DOCX、XLSX、PPTX 的内容。按返回的 next_offset 继续读取。分析模式不会自动发送文件。使用 body.delivery=preview 获取归当前所有者使用的 8 分钟链接，可在浏览器查看图片、PDF 和文本；其他格式可下载。扫描页面和 PDF 正文暂未实现服务端提取。
+
 ## 本地构建与发布
 
 用 Node.js 22 或更新版本，在仓库根目录执行。
