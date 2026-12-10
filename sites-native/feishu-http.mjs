@@ -1,4 +1,7 @@
 import { invocationParts } from '../backend/invocation.mjs';
+import { chatAttachments } from './chat-attachments.mjs';
+
+const messageReads = new Set(['im.messages.list', 'im.messages.get', 'im.messages.mget']);
 
 export class RequestFailure extends Error {
   constructor(message, status = 400, providerCode) {
@@ -52,9 +55,16 @@ export async function invoke(operation, args, token, request = fetch) {
     throw new RequestFailure('Feishu did not return JSON', 502);
   }
   if (!response.ok || (payload?.code !== undefined && payload.code !== 0)) {
-    throw new RequestFailure('Feishu rejected the operation', 502, Number.isSafeInteger(payload?.code) ? payload.code : undefined);
+    const failure = new RequestFailure('Feishu rejected the operation', 502, Number.isSafeInteger(payload?.code) ? payload.code : undefined);
+    const violations = payload?.error?.field_violations;
+    if (payload?.code === 99992402 && Array.isArray(violations)) {
+      failure.providerFields = violations.slice(0, 10).map((violation) => violation?.field)
+        .filter((field) => typeof field === 'string' && /^[\w.[\]-]{1,80}$/.test(field));
+    }
+    throw failure;
   }
   const data = payload?.data ?? (payload && typeof payload === 'object' && !Array.isArray(payload)
     ? Object.fromEntries(Object.entries(payload).filter(([key]) => key !== 'code' && key !== 'msg')) : payload);
+  if (messageReads.has(operation.name) && Array.isArray(data?.items)) data.attachments = chatAttachments(data.items);
   return { ok: true, identity: args.identity === 'tenant' ? 'bot' : 'user', data };
 }

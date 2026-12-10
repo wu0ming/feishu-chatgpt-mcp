@@ -45,6 +45,10 @@ flowchart LR
 
 后端按飞书身份、具体接口和实际授权范围校验每次调用。仓库内的默认清单包含 306 项应用权限和 300 项用户权限。部署新应用时，先按实际需求缩小清单，再让飞书后台使用同一份权限配置。
 
+## 任务与日历
+
+用 `user` 身份调用 `task.tasks.list` 和 `task.tasks.get` 查询任务。用 `task.tasks.create_v1` 新建个人任务，用 `task.tasks.complete` 完成选定任务。写入沿用现有的 `task:task` 权限，详情使用同一任务 GUID 回读。日历支持定位主日历、创建日程、修改并回读已授权的日程。 [任务工作流示例](skills/feishu-workflow/references/workflows.md#新建或完成我的任务)
+
 ## 读取与编辑在线文档
 
 在 ChatGPT 中选择飞书 MCP，提供飞书链接和目标范围。助手用 `feishu_list_operations` 查看可用接口、身份和参数，再用 `feishu_read` 或 `feishu_write` 操作。读取或编辑个人可访问的资源时使用 `user` 身份。
@@ -102,6 +106,26 @@ flowchart LR
 
 附件上传由飞书应用身份完成。机器人消息使用 `feishu_write`、`im.messages.create` 和 `tenant` 身份。文本传 `msg_type: "text"` 和 `text`，卡片传 `msg_type: "interactive"` 和 `content`，图片或文件传一个 `image_key` 或 `file_key`。机器人消息的收件人固定为完成当前应用 OAuth 的飞书账号。同一条文本或卡片消息重试时沿用原 `uuid`。已部署控制台的实例也可以让用户直接选择设备里的文件。失败响应包含出错阶段、请求编号和可用的飞书状态码，便于对应运行日志。
 
+## 实际环境验收
+
+2026 年 12 月 10 日用绑定账号的飞书自聊验证大附件。ChatGPT 网页版收到一个完整的 29,000,000 字节原件，在会话中计算的 SHA-256 与生成样本一致。Codex 连接器单次读取同一文件时中断，使用 `delivery=part` 分 7 段取回后，每个字节都与样本一致。本地另以 100 MiB 合成文件验证了站点传输上限和截断检测。本次自动化测试 **21/21 项通过**。[附件接口与大小限制](sites-native/README.md)
+
+分段接口也已改为流式传输。单段与整件共用 100 MiB 的站点上限，省略 `byte_length` 时默认仍为 1 MiB。Codex 连接器通过线上 Site 一次收到 5,950,000 字节，内容与飞书自聊样本逐字节一致。该连接器请求 6 MiB 单段时仍有传输中断，可缩小分段重试。新增回归测试以约 29 MB 的流式分段核对 SHA-256，完整测试共 **22/22 项通过**。
+
+2026 年 12 月 9 日在私有 ChatGPT Sites 环境验证。首轮全套验收有 27 项通过，任务新建与完成是唯一缺项。补齐后在 Sites v13 用现有授权定向复验通过。两轮合计 **28/28 项通过**。开发环境的自动化测试 **16/16 项通过**。
+
+| 范围 | 用例数 | 实测结果 |
+| --- | ---: | --- |
+| 授权 | 2 | 用户与机器人身份均就绪，沿用各自的现有授权 |
+| 消息与附件 | 12 | 自聊历史可读，静默读取前后均为未读。两种身份分别成功发送文本、卡片、图片和文件。图片和普通文件的直传字节与合成样本一致 |
+| 在线文档 | 7 | 文档、电子表格和多维表格均通过写入与回读。三类样本的评论权限修改后均恢复原值。Markdown 导出正文匹配 |
+| 任务与日历 | 4 | 任务列表和详情可读。新建任务后回读确认从未完成变为已完成。本人主日历可读，测试日程创建、更新后已清理 |
+| 妙记、会议与知识库 | 3 | 读到实际妙记逐字稿和关键词，历史会议和知识库空间列表可读 |
+
+发送与写入用例使用绑定账号自己的会话和新建的测试资源。权限结果以测试样本上的实际回读为准。[可复跑的验收脚本](sites-native/live-acceptance.js)
+
+在连接了 Sites MCP 的工具环境中加载脚本的 `runFeishuAcceptance`。将 `call(name, args)` 接到该插件的 `connection_status`、`list_operations`、`read` 和 `write` 工具，传入自己的显示名 `subject` 和唯一的 `qa-` 开头的 `runId`。`mode: "read"` 运行只读部分。`mode: "live"` 运行写入用例，附件检查需要已上传的合成样本，Markdown 检查需要验证私有下载内容的回调。只复验任务时可用 `only: ["CHAT-01", "TASK-02"]`。
+
 ## 本地验证
 
 使用 Node.js 22 或更新版本。测试使用临时凭据。
@@ -111,12 +135,15 @@ Push-Location backend
 npm ci --ignore-scripts
 npm test
 Pop-Location
+npm ci --prefix sites-native
+node sites-native/build.mjs
+node --test sites-native/worker.test.mjs sites-native/document-content.test.mjs
 node chatgpt-site/build.mjs
 node --check chatgpt-site/dist/server/index.js
 node --test chatgpt-site/dashboard.test.mjs
 ```
 
-测试校验仓库自带清单的文件摘要、身份权限边界、HTTP 认证和未授权调用。替换清单后，请在 [server.test.mjs](backend/server.test.mjs) 更新对应的预期数量和摘要。官方接口目录由上游清单校验。补充的只读操作同样受权限白名单限制。控制台测试覆盖状态探测、附件转发和活动记录。
+测试校验仓库自带清单的文件摘要、身份权限边界、HTTP 认证和未授权调用。替换清单后，请在 [server.test.mjs](backend/server.test.mjs) 更新对应的预期数量和摘要。官方接口目录由上游清单校验。补充操作同样受权限白名单限制。控制台测试覆盖状态探测、附件转发和活动记录。
 
 ## Cloud Run 兼容部署
 

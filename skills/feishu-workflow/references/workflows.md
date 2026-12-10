@@ -17,6 +17,14 @@
 
 3. 根据用户要求和返回的 `has_more` / `page_token` 继续。只使用响应中确实存在的标题、日期和负责人。需要单条详情时先确认目录里的 `task.tasks.get` 和该任务的 `task_guid`。
 
+## 新建或完成我的任务
+
+1. 用户要求新建时，使用 `feishu_write`、`identity: "user"` 和 `task.tasks.create_v1`。传 `body.summary`，按需填写 `body.description`。若用户指定了截止日期，可传 `body.due`，其中 `time` 是 Unix 秒字符串，`timezone` 是时区，`is_all_day` 表示全天。记下返回的 `task.id`。
+2. 完成任务前，先用 `task.tasks.get` 与 `path.task_guid` 核实标题和 `completed_at`。任务已完成时报告现有状态。多个任务标题匹配时，先核对目标。
+3. 使用 `feishu_write` 和 `task.tasks.complete`，把同一个任务 GUID 放入 `path.task_id`。完成操作更新整个任务的状态。再用 `task.tasks.get` 核对 `completed_at`。写入超时后先查结果，确认需要再重试。
+
+任务写入使用现有 `task:task` 授权，任务读取仍走 `task.tasks.list` 和 `task.tasks.get`。两个版本对同一任务使用相同的 GUID。服务会填写飞书旧版接口要求的任务来源。 [飞书任务 API 说明](https://open.feishu.cn/document/server-docs/task-v2/overview)
+
 ## 查看或修改某个日历
 
 1. 查 `calendar.calendars.list` 或 `calendar.calendars.get`，按 `user` 的可见范围定位明确的日历 ID。存在同名日历时先确认目标。
@@ -48,6 +56,23 @@
 1. 用 `user` 身份。读取与某个人的私聊时，先调用 `contact.users.search`，传 `query.query` 查人并确认其 `open_id`。再调用 `im.chat_p2p.batch_query`，传 `query.chatter_id_type: "open_id"` 和 `body.chatter_ids: [对方的 open_id]`，用返回的一对一 `chat_id`。读取群聊时，用 `im.chats.list` 或 `im.chats.search` 定位明确的群。
 2. 调用 `im.messages.list`，设置 `query.container_id_type` 为 `chat`、`query.container_id` 为该 `chat_id`，用 Unix 秒传 `start_time` 和 `end_time`。读取话题回复时用 `thread` 和实际 `thread_id`。继续拉取时沿用原筛选条件与返回的分页标记。
 3. 用户给出关键词时，先调用 `im.messages.search`，把关键词放在 `body.query`。需要命中消息正文时，用 `im.messages.get` 或 `im.messages.mget` 回读并按上下文整理。
+
+### 下载聊天附件
+
+1. 已知附件名、关键词或消息 ID 时先定位目标消息。根据实际需求读取目标会话及时间范围内的消息，找到附件即可停止分页。需要读取话题回复时，按接口返回的 `thread_id` 分页。发现合并转发时用 `im.messages.get` 展开，沿用各子消息标识。
+2. 从每页的 `data.attachments` 收集图片、普通文件、语音、视频、视频封面和富文本内嵌资源。以 `message_id`、`file_key` 和 `type` 去重。若返回文件夹，调用 `im.files.folder`，传 `path.file_key`、`query.srctype="message"`、`query.srcid=message_id` 和 `query.recursive=true`。从返回树中取实际文件项的 `file_key` 和名称，沿用原消息 ID。发现目录结果不完整时按子目录继续列出。
+3. 在 `im.messages.resources.download` 中用 `path` 传消息 ID 和文件键，用 `query.type` 传附件类型，用 `body.delivery` 选模式，有可用原文件名时用 `body.file_name` 传递。
+
+| 用途 | 模式 |
+| --- | --- |
+| 回答附件内容或做摘要 | `analyze`。有 `next_offset` 时只继续读取任务所需部分。 |
+| 修改 Office 文件、保留样式、查看公式或嵌入对象、验证原件字节 | 直接取原件。宿主能接收整件并供本任务使用时用 `attachment`，已知整件传输受限时直接用 `part`。 |
+| 从图片提取文字 | `ocr`。查看图片本身时按所需交付方式取图。 |
+| 用户在浏览器内查看或下载 | `preview` 提供私有临时预览，`link` 用于浏览器下载。 |
+
+4. 用 `part` 时从 `byte_offset=0` 开始，`byte_length` 默认 1 MiB。Site 支持更长的流式分段，整件上限为 100 MiB。客户端接收中断时，缩小 `byte_length` 后重试同一偏移；成功后再按 `next_byte_offset` 继续，直至为 `null`。按 MCP 内容块的类型取段信息和二进制资源，文本块的位置可能变化。核对各段偏移和解码后的 `part_bytes`，并在 `total_bytes` 可用时核对总长度和最终文件大小。在工具间直接保存或拼接实际二进制内容。编辑前用对应应用或解析器打开原件，Office Open XML 文件可先检查 ZIP 结构。彼此独立的附件可并行处理。
+5. 若文本分析返回 `413` 或 `unsupported`，按目标选择可用路径。需要继续编辑时直接改为取原件。只需文本时可在打开原件后本地提取，或在无法读取时说明具体限制。临时链接和文本预览可以用于各自的阅读场景。
+
 
 ## 查找妙记、会议纪要和回放
 
@@ -83,7 +108,7 @@
    }
    ```
 3. 发富文本时用 `msg_type: "post"`，在 `body.content` 传飞书富文本 JSON。发卡片时用 `msg_type: "interactive"`，在 `body.content` 传卡片 JSON 或当前应用可用的卡片模板参数。图片和文件通过 `feishu_upload_image` 或 `feishu_upload_file` 上传，上传由应用身份完成。实际发送时仍使用 `identity: "user"`，设置 `msg_type: "image"` 或 `"file"`，传 `body.image_key` 或 `body.file_key`。飞书会检查会话权限和素材归属。
-4. 给每次有意的新发送生成一个新 `uuid`。超时后优先检查目标会话，重试同一次发送时使用原来的 `uuid`。确认返回 `sent: true` 和 `message_id` 后再报告发出。用户身份发送失败时给出飞书错误码和相应限制。
+4. 给每次有意的新发送生成一个新 `uuid`。超时后优先检查目标会话，重试同一次发送时使用原来的 `uuid`。确认返回 `sent: true` 和 `message_id` 后再报告发出。发送多个文件时，可集中回读目标会话的最新消息并核对 `data.attachments` 中的消息 ID 和文件名。用户身份发送失败时给出飞书错误码和相应限制。
 
 ## 把一张实际图片发到我的飞书
 
@@ -98,4 +123,4 @@
    ```
 
 2. 以真实返回的 `message_id` 确认发送。只取得上传键时，报告已上传，按原发送授权继续。该操作发送给当前绑定账号。遇到其他收件人的需求，说明此操作的实际范围。
-3. `/mnt/data/...` 路径不会传输文件内容。如果 `attachment_input` 或 `attachment_download` 表示客户端没交付可下载附件，从该私有 Site 的「发送附件」选择实际文件。错误可归属时附上阶段和请求编号。
+3. 在支持工作区文件上传的宿主里，将实际存在的文件绝对路径传给专用工具的 `file` 文件参数，由宿主上传。普通消息里的路径字符串无法代替文件上传。如果 `attachment_input` 或 `attachment_download` 表示客户端没交付可下载附件，从该私有 Site 的「发送附件」选择实际文件。错误可归属时附上阶段和请求编号。

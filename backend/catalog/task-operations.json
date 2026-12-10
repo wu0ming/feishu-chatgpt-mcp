@@ -1,0 +1,22 @@
+[
+  {
+    "name": "task.tasks.create_v1",
+    "method": "POST",
+    "route": "/open-apis/task/v1/tasks",
+    "description": "Create a personal Feishu task using the existing task:task grant. Provide body.summary and optionally description or due. user_id_type defaults to open_id. Use the returned task.id as task_guid in task.tasks.get.",
+    "scopes": {"user": [["task:task"]]},
+    "query": ["user_id_type"],
+    "body": ["summary", "description", "due"],
+    "risk": "write"
+  },
+  {
+    "name": "task.tasks.complete",
+    "method": "POST",
+    "route": "/open-apis/task/v1/tasks/{task_id}/complete",
+    "description": "Complete an explicitly selected Feishu task using its GUID as path.task_id. This completes the whole task. Read its completed_at with task.tasks.get before and after writing.",
+    "scopes": {"user": [["task:task"]]},
+    "query": [],
+    "body": [],
+    "risk": "write"
+  }
+]

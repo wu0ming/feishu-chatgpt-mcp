@@ -1,5 +1,15 @@
 [
   {
+    "name": "im.messages.resources.download",
+    "method": "GET",
+    "route": "/open-apis/im/v1/messages/{message_id}/resources/{file_key}",
+    "description": "Analyze one attachment from im.messages.list using its matching message_id/file_key/type. Default delivery=analyze returns an image or extracted document text. DOCX, XLSX, PPTX and text supported. For long text pass body.offset=next_offset. Use ocr for image text, preview for a private short-lived owner link, link to download in a browser, and attachment only for an explicitly requested original. If the host rejects a whole original, use delivery=part with byte_offset and optional byte_length (default 1 MiB, max 4 MiB per part). Assemble resource bytes in order, following next_byte_offset until null. Unsupported formats return a status, never an automatic file.",
+    "scopes": {"user": [["im:message:readonly"]], "tenant": [["im:message:readonly"]]},
+    "query": ["type"],
+    "body": ["file_name", "delivery", "offset", "byte_offset", "byte_length"],
+    "download": true
+  },
+  {
     "name": "drive.files.download",
     "method": "GET",
     "route": "/open-apis/drive/v1/files/{file_token}/download",
