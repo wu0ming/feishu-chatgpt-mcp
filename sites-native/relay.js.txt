@@ -35,6 +35,114 @@ async function request(url, init = {}) {
   }
   return json;
 }
+const statusArea = byId('connection-status');
+const statusButton = byId('status-toggle');
+const statusPanel = byId('status-panel');
+let statusPinned = false, statusHovered = false, statusDismissed = false;
+let statusLoading = false, statusChecked = 0;
+
+function displayStatusPanel() {
+  const open = statusPinned || (statusHovered && !statusDismissed);
+  statusPanel.hidden = !open;
+  statusButton.setAttribute('aria-expanded', String(open));
+  statusButton.setAttribute('aria-label', open ? '收起联通状态' : '展开联通状态');
+  if (open && Date.now() - statusChecked > 60000) checkConnection();
+}
+function closeStatusPanel() {
+  statusPinned = false;
+  statusDismissed = true;
+  displayStatusPanel();
+}
+function statusPill(id, state, title) {
+  const pill = byId(id);
+  pill.dataset.state = state;
+  pill.title = title;
+  pill.setAttribute('aria-label', title);
+}
+function showConnectionError(value) {
+  const error = byId('status-error');
+  error.hidden = !value;
+  error.textContent = value;
+}
+async function checkConnection() {
+  if (statusLoading) return;
+  statusLoading = true;
+  const check = byId('status-refresh');
+  check.disabled = true;
+  try {
+    const { runtime, connection, tenant, user, checkedAt } = await request('/api/status', {signal:AbortSignal.timeout(12000)});
+    const connected = connection?.outcome === 'ok';
+    const appReady = tenant?.ready === true;
+    const batches = Array.isArray(user?.batches) ? user.batches : [];
+    const count = batches.filter(b => b.authorized ?? (b.status === 'authorized' && Number(b.missing ?? 0) === 0)).length;
+    const userReady = user?.ready === true;
+    const scopes = Number.isFinite(user?.scopes) ? user.scopes : null;
+    const expected = Number.isFinite(user?.expected) ? user.expected : null;
+    const complete = userReady && (expected === null || scopes === expected) && (!batches.length || batches.length === count);
+    const userLabel = complete ? '已授权' : userReady ? '部分授权' : '未授权或不可用';
+    const linkDetails = connected
+      ? ['已连通', connection.protocol, Number.isFinite(connection.ms) ? `${connection.ms} ms` : null].filter(Boolean).join(' · ')
+      : '联通未通过';
+    byId('status-runtime').textContent = runtime === 'chatgpt-sites-worker' ? 'ChatGPT Sites' : (runtime || '未确认');
+    byId('status-link-detail').textContent = linkDetails;
+    byId('status-app-detail').textContent = appReady ? `可用${Number.isFinite(tenant.scopes) ? ` · ${tenant.scopes} 项权限` : ''}` : '不可用';
+    byId('status-user-detail').textContent = [userLabel, scopes !== null && expected !== null ? `${scopes}/${expected} 项权限` : null, batches.length ? `${count}/${batches.length} 批` : null].filter(Boolean).join(' · ');
+    statusPill('status-mcp', connected?'ok':'bad', `MCP：${linkDetails}`);
+    statusPill('status-app', appReady?'ok':'bad', `应用：${appReady?'可用':'不可用'}`);
+    statusPill('status-user', complete?'ok':userReady?'warning':'bad', `用户：${userLabel}`);
+    const failures = [
+      !connected && connection?.outcome === 'protocol_error' ? 'MCP 响应异常' : null,
+      !appReady && typeof tenant?.reason === 'string' ? tenant.reason : null,
+      !userReady && typeof user?.reason === 'string' ? user.reason : null
+    ].filter(Boolean);
+    showConnectionError(failures.join('；').slice(0,260));
+    byId('status-checked').textContent = `检查时间 ${clock.format(new Date(Number.isFinite(checkedAt) ? checkedAt : Date.now()))}`;
+  } catch (error) {
+    for (const id of ['status-mcp','status-app','status-user']) statusPill(id, 'bad', '联通状态暂不可用');
+    for (const id of ['status-runtime','status-link-detail','status-app-detail','status-user-detail']) byId(id).textContent = '—';
+    byId('status-checked').textContent = '';
+    showConnectionError(error.message || '暂时无法读取联通状态');
+  } finally {
+    statusLoading = false;
+    statusChecked = Date.now();
+    check.disabled = false;
+  }
+}
+statusArea.addEventListener('pointerenter', e => {
+  if (e.pointerType !== 'mouse') return;
+  statusHovered = true;
+  displayStatusPanel();
+});
+statusArea.addEventListener('pointerleave', e => {
+  if (e.pointerType !== 'mouse') return;
+  statusHovered = false;
+  statusDismissed = false;
+  displayStatusPanel();
+});
+statusButton.addEventListener('click', () => {
+  if (statusPinned) return closeStatusPanel();
+  statusPinned = true;
+  statusDismissed = false;
+  displayStatusPanel();
+});
+byId('status-refresh').addEventListener('click', checkConnection);
+document.addEventListener('pointerdown', e => {
+  if (!statusPanel.hidden && !statusArea.contains(e.target)) closeStatusPanel();
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !statusPanel.hidden) {
+    const focusInside = statusArea.contains(document.activeElement);
+    closeStatusPanel();
+    if (focusInside) statusButton.focus();
+  }
+});
+function redirectLegacyAttachment() {
+  const hash = location.hash;
+  if (!/^#(?:download|preview)(?:[=&]|$)/i.test(hash ?? '')) return false;
+  location.replace('/console' + hash);
+  return true;
+}
+
 function notify(text) {
   const toast = byId('toast');
   toast.textContent = text;
@@ -320,9 +428,13 @@ composer.addEventListener('submit', async e => {
   }
 });
 
-setScope('all');
-render(false);
-refresh();
-const interval = 15000;
-setInterval(() => { if (!document.hidden) refresh(); },interval);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+if (!redirectLegacyAttachment()) {
+  setScope('all');
+  render(false);
+  refresh();
+  checkConnection();
+  const interval = 15000;
+  setInterval(() => { if (!document.hidden) refresh(); },interval);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+  window.addEventListener('hashchange', redirectLegacyAttachment);
+}

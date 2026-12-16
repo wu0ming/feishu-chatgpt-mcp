@@ -120,7 +120,7 @@ async function callTool(name, args, env, viewer, request, rpcId = null) {
   }
   const ticket = await cipher.seal({ args, expires: Date.now() + downloadTicketMs }, ticketContext);
   if (!downloadTicketPattern.test(ticket)) throw new RequestFailure('Download link exceeds the permitted size');
-  const url = new URL('/', request.url);
+  const url = new URL('/console', request.url);
   url.hash = new URLSearchParams({ [preview ? 'preview' : 'download']: ticket }).toString();
   return { [preview ? 'preview_url' : 'download_url']: url.href, expires_in_seconds: downloadTicketMs / 1_000 };
 }
@@ -284,9 +284,9 @@ async function mcp(request, env, viewer, ctx) {
 }
 
 const assets = new Map([
-  ['/', [dashboardHtml, 'text/html']], ['/dashboard.css', [dashboardCss, 'text/css']],
+  ['/console', [dashboardHtml, 'text/html']], ['/dashboard.css', [dashboardCss, 'text/css']],
   ['/dashboard.js', [dashboardJs, 'text/javascript']],
-  ['/relay', [relayHtml, 'text/html']], ['/relay.css', [relayCss, 'text/css']],
+  ['/', [relayHtml, 'text/html']], ['/relay', [relayHtml, 'text/html']], ['/relay.css', [relayCss, 'text/css']],
   ['/relay.js', [relayJs, 'text/javascript']],
   ['/settings', [consoleHtml, 'text/html']], ['/console.css', [consoleCss, 'text/css']],
   ['/console.js', [consoleJs, 'text/javascript']],
@@ -300,16 +300,17 @@ export default {
     if (pathname === '/healthz' && request.method === 'GET') {
       return json({ runtime: 'chatgpt-sites-worker', mcp: version, d1: Boolean(env.DB),
         configured: Boolean(env.FEISHU_APP_ID && env.FEISHU_APP_SECRET && env.TOKEN_ENCRYPTION_KEY),
-        operations: operations.size });
+        operations: operations.size, relayHomepage: true, relayConfigured: Boolean(
+          /^ou_[\w-]+$/.test(env.FEISHU_RELAY_USER_OPEN_ID ?? '') && /^oc_[\w-]+$/.test(env.FEISHU_RELAY_HU_CHAT_ID ?? '') &&
+          /^oc_[\w-]+$/.test(env.FEISHU_RELAY_SELF_CHAT_ID ?? '')) });
     }
     if (!viewer) return json({ message: 'Sign in as the Site owner' }, 401);
     if (pathname === '/backend-status' && request.method === 'GET') {
       return json({ ready: true, protocol: version });
     }
-    if (pathname.startsWith('/relay') && !relayOwner(env, viewer)) return json({ message: '中转站仅限站点所有者' }, 403);
     if (request.method === 'GET' && assets.has(pathname)) {
       const [body, type] = assets.get(pathname);
-      const page = pathname === '/' && relayOwner(env, viewer)
+      const page = pathname === '/console' && relayOwner(env, viewer)
         ? body.replace('id="relay-link" href="/relay" hidden', 'id="relay-link" href="/relay"')
           .replace('href="/relay" hidden>打开中转站', 'href="/relay">打开中转站') : body;
       return new Response(page, { headers: { ...privateHeaders, 'Content-Type': type + '; charset=utf-8',

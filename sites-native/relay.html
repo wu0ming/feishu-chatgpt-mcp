@@ -17,7 +17,31 @@
         </div>
         <div><h1>飞书中转站</h1><p>在两个会话之间查找消息、取原件和发送内容。</p></div>
       </div>
-      <a class="muted-link" href="/">返回控制台</a>
+      <div class="mast-tools">
+        <div id="connection-status" class="connection-status">
+          <button id="status-toggle" class="status-toggle" type="button" aria-expanded="false" aria-controls="status-panel" aria-label="展开联通状态">
+            <span id="status-mcp" class="status-pill" data-state="checking">MCP</span>
+            <span id="status-app" class="status-pill" data-state="checking">应用</span>
+            <span id="status-user" class="status-pill" data-state="checking">用户</span>
+            <svg class="status-chevron" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+          </button>
+          <section id="status-panel" class="status-panel" aria-labelledby="status-heading" hidden>
+            <div class="status-panel-head">
+              <h2 id="status-heading">联通状态</h2>
+              <button type="button" id="status-refresh" class="quiet">重新检查</button>
+            </div>
+            <dl class="status-details" id="status-details">
+              <div><dt>运行环境</dt><dd id="status-runtime">检查中</dd></div>
+              <div><dt>MCP 联通</dt><dd id="status-link-detail">检查中</dd></div>
+              <div><dt>应用身份</dt><dd id="status-app-detail">检查中</dd></div>
+              <div><dt>用户身份</dt><dd id="status-user-detail">检查中</dd></div>
+            </dl>
+            <p id="status-error" class="status-error" role="status" hidden></p>
+            <p id="status-checked" class="status-checked" role="status"></p>
+          </section>
+        </div>
+        <a class="muted-link" href="/console">管理控制台</a>
+      </div>
     </header>
 
     <section class="workspace" aria-labelledby="feed-heading">

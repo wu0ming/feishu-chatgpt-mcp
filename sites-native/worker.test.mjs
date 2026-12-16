@@ -161,7 +161,7 @@ test('Site activity retains diagnostics, filters failures, and isolates viewers'
   assert.equal(failure[0].provider_code, 234001);
   assert.doesNotMatch(JSON.stringify(failure), /private content|viewer/);
   assert.deepEqual((await (await call('/api/activity?result=failed', 'other')).json()).entries, []);
-  assert.match(await (await call('/', 'owner')).text(), /调用日志/);
+  assert.match(await (await call('/console', 'owner')).text(), /调用日志/);
   assert.match(await (await call('/settings', 'owner')).text(), /飞书授权/);
   assert.equal((await worker.fetch(new Request('https://private.example/api/activity'), { DB: db })).status, 401);
   sqlite.close();
@@ -309,6 +309,7 @@ test('chat reads enumerate attachments and download original bytes with the exis
   assert.equal((await call('im.messages.resources.download', { path, query: { type: 'video' } })).isError, true);
   const download = await call('im.messages.resources.download', { path, query: { type }, body: { delivery: 'link' } });
   const link = new URL(JSON.parse(download.content[0].text).download_url);
+  assert.equal(link.pathname, '/console');
   const ticket = new URLSearchParams(link.hash.slice(1)).get('download');
   assert.equal(upstream.mock.callCount(), 1);
   const post = (viewer) => new Request(origin + '/api/drive-download', { method: 'POST',
@@ -369,4 +370,30 @@ test('chat reads enumerate attachments and download original bytes with the exis
     const block = streamed.content.find(part => part.type !== 'text');
     assert.deepEqual(Buffer.from(block.resource?.blob ?? block.data, 'base64'), largeImage);
   }
+});
+
+test('private Site opens the relay at root, retains the old console, and protects relay APIs', async () => {
+  const make = (path, viewer) => new Request('https://private.example' + path, {
+    headers: viewer ? { 'oai-authenticated-user-id': viewer } : {},
+  });
+  for (const path of ['/', '/relay', '/relay.js', '/relay.css', '/console', '/api/relay/messages?chat=hu']) {
+    assert.equal((await worker.fetch(make(path), {})).status, 401);
+  }
+  for (const path of ['/', '/relay']) {
+    const page = await worker.fetch(make(path, 'fixture-viewer'), {});
+    assert.equal(page.status, 200);
+    assert.match(page.headers.get('cache-control'), /no-store/);
+    assert.match(await page.text(), /<title>飞书中转站<\/title>/);
+  }
+  const old = await worker.fetch(make('/console', 'fixture-viewer'), {});
+  assert.equal(old.status, 200);
+  assert.match(await old.text(), /\/dashboard.js/);
+  const api = '/api/relay/messages?chat=hu';
+  assert.equal((await worker.fetch(make(api, 'fixture-viewer'), {})).status, 403);
+  assert.equal((await worker.fetch(make(api, 'another-viewer'), { FEISHU_RELAY_OWNER_ID: 'fixture-viewer' })).status, 403);
+  const missingUser = await worker.fetch(make(api, 'fixture-viewer'), {
+    DB: {}, FEISHU_RELAY_OWNER_ID: 'fixture-viewer', TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 5).toString('hex'),
+    FEISHU_APP_ID: 'cli_fixture', FEISHU_APP_SECRET: 'fixture',
+  });
+  assert.equal(missingUser.status, 403);
 });
