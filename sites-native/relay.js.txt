@@ -323,6 +323,31 @@ function matches(row, q) {
 }
 function nearBottom() { return feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80; }
 
+function viewportAnchor() {
+  const top = feed.getBoundingClientRect().top + feed.clientTop;
+  for (const row of messages.querySelectorAll('.msg')) {
+    const rect = row.getBoundingClientRect();
+    if (rect.bottom > top) return { id: row.dataset.message, offset: rect.top - top };
+  }
+  return null;
+}
+function restoreViewport(mode, wasBottom, fromBottom, oldTop, anchor) {
+  if (mode === 'bottom' || (mode === 'keep' && (wasBottom || firstPaint))) {
+    feed.scrollTop = feed.scrollHeight;
+    pendingNew = 0;
+  } else if (mode === 'older') {
+    feed.scrollTop = feed.scrollHeight - fromBottom;
+  } else {
+    const row = anchor ? messages.querySelector(`[data-message="${CSS.escape(anchor.id)}"]`) : null;
+    if (row) {
+      const top = feed.getBoundingClientRect().top + feed.clientTop;
+      feed.scrollTop += row.getBoundingClientRect().top - top - anchor.offset;
+    } else {
+      feed.scrollTop = oldTop;
+    }
+  }
+}
+
 function render({ mode = 'keep', freshIds = null } = {}) {
   // mode: 'keep' (follow newest if already at bottom), 'bottom' (jump to newest), 'older' (keep distance from bottom)
   const keys = visibleKeys();
@@ -332,6 +357,8 @@ function render({ mode = 'keep', freshIds = null } = {}) {
     .sort((a, b) => a.ms - b.ms || a.id.localeCompare(b.id));
   const wasBottom = nearBottom();
   const fromBottom = feed.scrollHeight - feed.scrollTop;
+  const oldTop = feed.scrollTop;
+  const anchor = mode === 'keep' && !wasBottom && !firstPaint ? viewportAnchor() : null;
   const focus = document.activeElement?.closest?.('.msg')?.dataset.message;
   const focusedHref = document.activeElement?.tagName === 'A' ? document.activeElement.href : '';
   const previousIds = new Set([...messages.querySelectorAll('.msg')].map(el => el.dataset.message));
@@ -354,12 +381,7 @@ function render({ mode = 'keep', freshIds = null } = {}) {
   }
   messages.replaceChildren(frag);
 
-  if (mode === 'bottom' || (mode === 'keep' && (wasBottom || firstPaint))) {
-    feed.scrollTop = feed.scrollHeight;
-    pendingNew = 0;
-  } else {
-    feed.scrollTop = feed.scrollHeight - fromBottom;
-  }
+  restoreViewport(mode, wasBottom, fromBottom, oldTop, anchor);
   if (filtered.length) firstPaint = false;
 
   if (focus) {
