@@ -49,6 +49,11 @@
         </div>
       </div>
 
+      <button id="watch-open" type="button" class="watch-open" aria-haspopup="dialog">
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        添加或管理会话
+      </button>
+
       <nav class="chat-list" role="group" aria-label="选择会话">
         <button type="button" class="chat-item" data-scope="all" aria-pressed="true">
           <span class="chat-avatar all" aria-hidden="true">
@@ -67,6 +72,7 @@
           <span class="chat-meta"><span class="chat-name" data-label="self">自聊</span><span class="chat-preview" data-preview="self">正在读取…</span></span>
           <span class="chat-side"><span class="chat-time" data-time="self"></span><span class="unread" data-unread="self" hidden></span></span>
         </button>
+        <div id="watch-sidebar" class="watch-sidebar"></div>
       </nav>
 
       <p class="side-foot">页面打开时自动刷新 · 北京时间</p>
@@ -123,9 +129,10 @@
       <form id="composer" class="composer" aria-label="发送到飞书" novalidate>
         <div class="composer-top">
           <span class="to-label" id="target-label">发送到</span>
-          <div class="targets" role="radiogroup" aria-labelledby="target-label">
+          <div id="target-options" class="targets" role="radiogroup" aria-labelledby="target-label">
             <label class="target"><input type="radio" name="target" value="hu" checked><span data-label="hu">助手会话</span></label>
             <label class="target"><input type="radio" name="target" value="self"><span data-label="self">自聊</span></label>
+            <div id="watch-targets" class="watch-targets"></div>
           </div>
         </div>
         <div id="file-chip" class="file-chip" hidden>
@@ -168,6 +175,30 @@
       </div>
     </main>
   </div>
+  <dialog id="watch-dialog" class="watch-dialog" aria-labelledby="watch-title">
+    <header class="watch-dialog-head">
+      <div><h2 id="watch-title">管理监听会话</h2><p>仅在中转站打开时刷新。新增会话默认只监听。</p></div>
+      <button id="watch-close" type="button" class="icon-btn" aria-label="关闭会话管理">关闭</button>
+    </header>
+    <div class="watch-content">
+      <section aria-labelledby="watch-saved-title">
+        <h3 id="watch-saved-title">已添加</h3>
+        <ul id="watch-saved" class="watch-list"></ul>
+      </section>
+      <section aria-labelledby="watch-find-title">
+        <h3 id="watch-find-title">找飞书会话</h3>
+        <label for="watch-search" class="visually-hidden">搜索会话名称</label>
+        <div class="watch-search-bar">
+          <input id="watch-search" type="search" placeholder="输入会话名称搜索" autocomplete="off" maxlength="80">
+          <button id="watch-browse" type="button" class="pill-btn">浏览会话</button>
+        </div>
+        <p id="watch-hint" class="watch-hint" role="status">可添加当前飞书账号有权读取的会话。</p>
+        <ul id="watch-results" class="watch-list"></ul>
+        <button id="watch-more" type="button" class="pill-btn" hidden>查看更多</button>
+      </section>
+    </div>
+    <p id="watch-status" class="watch-status" role="status"></p>
+  </dialog>
   <div id="toast" class="toast" role="status" hidden></div>
 </body>
 </html>

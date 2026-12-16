@@ -1,4 +1,4 @@
-import { RequestFailure } from './feishu-http.mjs';
+import { RequestFailure, readText } from './feishu-http.mjs';
 import { chatAttachments } from './chat-attachments.mjs';
 import { fileDisposition } from '../backend/drive-file.mjs';
 import { fileLimit } from '../backend/image-messages.mjs';
@@ -43,7 +43,9 @@ function normalized(message, chat, label, attachments) {
     })) };
 }
 export function relaySnapshot(env, chat, data) {
-  const id = destination(env, chat), label = chatName(env, chat);
+  return snapshotFor(destination(env, chat), chat, chatName(env, chat), data);
+}
+function snapshotFor(id, chat, label, data) {
   const items = (data?.items ?? []).filter(row => row?.chat_id === id && !row.deleted);
   return { chatName: label, items: items.map(row => normalized(row, chat, label, chatAttachments([row]))),
     hasMore: Boolean(data?.has_more && data?.page_token), cursor: data?.page_token ?? null };
@@ -56,39 +58,127 @@ export function cacheableRelayRead(env, query) {
 }
 const readArgs = (operation, fields) => ({ identity: 'user', operation, ...fields });
 const validUuid = /^[A-Za-z0-9_-]{1,45}$/;
-export async function relayRoute(request, env, viewer, { read, download, upload, send, verifySend, linkedUser, json, privateHeaders, cache }) {
+const publicChat = ({key,label,canSend,removable,type}) => ({key,label,canSend,removable,type});
+const builtInChats = (env) => ['hu','self'].map(key => ({
+  id: destination(env,key), key, label: chatName(env,key), type:'p2p', removable:false, canSend:true,
+}));
+async function watchBody(request) {
+  if (request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json')
+    throw new RequestFailure('发送格式无效',415);
+  try {
+    const body = JSON.parse(await readText(request, 8192));
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('invalid');
+    return body;
+  } catch (error) {
+    if (error instanceof RequestFailure) throw error;
+    throw new RequestFailure('无效的设置请求');
+  }
+}
+async function watchRoutes(request,url,env,subject,{read,json,watch,verifySend}) {
+  const builtin = builtInChats(env);
+  if (!watch) throw new RequestFailure('会话管理暂不可用',503);
+  const {method} = request;
+  if (method === 'GET' && url.pathname === '/api/relay/chats') {
+    return json({items:[...builtin, ...await watch.list(subject)].map(publicChat)});
+  }
+  if (method === 'GET' && url.pathname === '/api/relay/chats/search') {
+    const q = (url.searchParams.get('q') ?? '').trim().toLocaleLowerCase();
+    if (q.length > 120) throw new RequestFailure('搜索词过长');
+    const cursor = url.searchParams.get('cursor');
+    const state = cursor ? await watch.open('cursor',subject,cursor) : {type:'group',q};
+    if (state.q !== q || !['group','p2p'].includes(state.type)) throw new RequestFailure('无效的搜索页码');
+    const chosen = new Set([...builtin, ...await watch.list(subject)].map(c => c.id));
+    const candidates = new Map();
+    let next = state;
+    const seen = new Set();
+    for (let i = 0; next && i < (q ? 4 : 1) && candidates.size < 10; i++) {
+      const current = next;
+      const position = JSON.stringify([current.type,current.page ?? '']);
+      if (seen.has(position)) { next = null; break; }
+      seen.add(position);
+      const {data} = await read(readArgs('im.chats.list',{query:{page_size:50,types:current.type,
+        ...(current.page ? {page_token:current.page} : {}),
+      }}));
+      if (!Array.isArray(data?.items)) throw new RequestFailure('飞书未返回会话列表',502);
+      for (const c of data.items.slice(0,50)) {
+        if (/^oc_[\w-]{1,128}$/.test(c?.chat_id ?? '') && typeof c.name === 'string' &&
+            c.name.trim() && c.name.toLocaleLowerCase().includes(q)) {
+          candidates.set(c.chat_id,{id:c.chat_id,label:c.name.slice(0,160),
+            type:['group','p2p'].includes(c.chat_mode) ? c.chat_mode : current.type});
+        }
+      }
+      next = data.has_more && data.page_token && data.page_token !== current.page &&
+        !seen.has(JSON.stringify([current.type,data.page_token])) ? {...current,page:data.page_token} :
+        current.type === 'group' ? {q,type:'p2p'} : null;
+    }
+    const items = await Promise.all([...candidates.values()].map(async value => {
+      const added = chosen.has(value.id);
+      return {label:value.label,type:value.type, ticket:added ? null : await watch.token('add',subject,value), added};
+    }));
+    return json({items,hasMore:Boolean(next),cursor:next ? await watch.token('cursor',subject,next) : null});
+  }
+  if (method === 'POST' && url.pathname === '/api/relay/chats') {
+    const {ticket} = await watchBody(request);
+    const candidate = await watch.open('add',subject,ticket);
+    if (builtin.some(c => c.id === candidate.id)) throw new RequestFailure('该会话已内置',409);
+    return json({chat:publicChat(await watch.add(subject,candidate))});
+  }
+  if (method === 'DELETE' && url.pathname === '/api/relay/chats') {
+    await watch.remove(subject,url.searchParams.get('chat'));
+    return json({ok:true});
+  }
+  if (method === 'POST' && url.pathname === '/api/relay/chats/send-enabled') {
+    const {chat,enabled} = await watchBody(request);
+    if (typeof chat !== 'string' || typeof enabled !== 'boolean') throw new RequestFailure('无效的发送授权请求');
+    if (!await watch.byKey(subject,chat)) throw new RequestFailure('此会话无法修改发送权限',404);
+    if (enabled) await verifySend();
+    return json({chat:publicChat(await watch.enable(subject,chat,enabled))});
+  }
+  throw new RequestFailure('未找到会话管理接口',404);
+}
+export async function relayRoute(request, env, viewer, { read, download, upload, send, verifySend, linkedUser, json, privateHeaders, cache, watch }) {
   if (!viewer) throw new RequestFailure('请登录私有站点', 401);
   if (!relayConfigured(env)) throw new RequestFailure('中转站尚未配置目标会话或飞书账号', 503);
   const url = new URL(request.url);
   const fetchSite = request.headers.get('sec-fetch-site');
   const origin = request.headers.get('origin');
   if (fetchSite === 'cross-site' || (origin && origin !== url.origin)) throw new RequestFailure('请求来源不匹配', 403);
+  if (['POST','DELETE'].includes(request.method) && origin !== url.origin &&
+      !(origin == null && fetchSite === 'same-origin')) throw new RequestFailure('请从中转站操作',403);
   const subject = await linkedUser();
   if (!subject) throw new RequestFailure('请先在控制台完成飞书用户授权', 403);
   if (subject !== env.FEISHU_RELAY_USER_OPEN_ID) {
     throw new RequestFailure('飞书账号与中转站不匹配', 403);
   }
+  if (url.pathname === '/api/relay/chats' || url.pathname.startsWith('/api/relay/chats/'))
+    return watchRoutes(request,url,env,subject,{read,json,watch,verifySend});
+  const resolve = async key => {
+    const target = builtInChats(env).find(c => c.key === key) ?? await watch?.byKey(subject,key);
+    if (!target) throw new RequestFailure('会话未添加或不可用',404);
+    return target;
+  };
   const chat = url.searchParams.get('chat');
   if (request.method === 'GET' && url.pathname === '/api/relay/cache') {
-    const id = destination(env, chat);
-    const cached = await cache?.get(id, subject);
-    return json({ items: [], hasMore: false, cursor: null, cachedAt: null, ...cached, chatName: chatName(env, chat) });
+    const target = await resolve(chat);
+    const cached = await cache?.get(target.removable ? target.key : target.id, subject);
+    return json({ items: [], hasMore: false, cursor: null, cachedAt: null, ...cached, chatName: target.label });
   }
   if (request.method === 'GET' && url.pathname === '/api/relay/messages') {
     const startedAt = Date.now();
-    const id = destination(env, chat);
+    const target = await resolve(chat), id = target.id;
     const cursor = url.searchParams.get('cursor');
     if (cursor && (cursor.length > 2048 || /[\x00-\x1f]/.test(cursor))) throw new RequestFailure('无效页码');
     const { data } = await read(readArgs('im.messages.list', { query: {
       container_id_type: 'chat', container_id: id, sort_type: 'ByCreateTimeDesc', with_sender_name: true,
       page_size: 30, ...(cursor ? { page_token: cursor } : {}),
     } }));
-    const snapshot = relaySnapshot(env, chat, data);
-    if (!cursor && cache) await cache.put(id, subject, snapshot, startedAt).catch(() => {});
+    if (target.removable) await resolve(chat);
+    const snapshot = snapshotFor(id, chat, target.label, data);
+    if (!cursor && cache) await cache.put(target.removable ? target.key : id, subject, snapshot, startedAt, target.removable).catch(() => {});
     return json(snapshot);
   }
   if (request.method === 'GET' && url.pathname === '/api/relay/download') {
-    const id = destination(env, chat);
+    const target = await resolve(chat), id = target.id;
     const messageId = url.searchParams.get('messageId'), key = url.searchParams.get('key'), type = url.searchParams.get('type');
     if (!/^om_[\w-]{1,128}$/.test(messageId ?? '') || !/^[\w-]{1,256}$/.test(key ?? '') || !['file','image'].includes(type)) {
       throw new RequestFailure('附件信息无效');
@@ -97,6 +187,7 @@ export async function relayRoute(request, env, viewer, { read, download, upload,
     const message = data?.items?.find(row => row.message_id === messageId && row.chat_id === id && !row.deleted);
     const att = message && chatAttachments([message]).find(a => a.file_key === key && a.type === type);
     if (!att) throw new RequestFailure('该附件不在指定会话', 404);
+    if (target.removable) await resolve(chat);
     const result = await download(readArgs('im.messages.resources.download',
       { path: { message_id: messageId, file_key: key }, query: { type } }));
     return new Response(result.body, { headers: { ...privateHeaders,
@@ -122,7 +213,12 @@ export async function relayRoute(request, env, viewer, { read, download, upload,
       if (error instanceof RequestFailure) throw error;
       throw new RequestFailure('发送内容无效');
     }
-    const receiver = destination(env, form.get('chat'));
+    const sendTarget = async () => {
+      const target = await resolve(form.get('chat'));
+      if (!target.canSend) throw new RequestFailure('此会话只监听，未启用发送',403);
+      return target.id;
+    };
+    const receiver = await sendTarget();
     const uuid = form.get('uuid'), msg = form.get('text'), file = form.get('file'), kind = form.get('kind') || 'file';
     if (typeof uuid !== 'string' || !validUuid.test(uuid) || (msg !== null && typeof msg !== 'string') ||
         (msg?.length ?? 0) > 24_000 || (file !== null && typeof file === 'string') ||
@@ -134,9 +230,9 @@ export async function relayRoute(request, env, viewer, { read, download, upload,
       body: { receive_id: receiver, msg_type, uuid: uuid + suffix, ...body } });
     // Upload before sending either message. Reuse the same two UUIDs on retry.
     const keys = file ? await upload(kind, file) : null;
-    if (msg?.trim()) messages.push(await send(args('text', { text: msg }, '-t')));
+    if (msg?.trim()) { await sendTarget(); messages.push(await send(args('text', { text: msg }, '-t'))); }
     if (keys) {
-      try { messages.push(await send(args(kind, keys, '-f'))); }
+      try { await sendTarget(); messages.push(await send(args(kind, keys, '-f'))); }
       catch (error) {
         if (messages.length) return json({ ok: false, partial: true, messages, message: '文字已发送；附件未确认。可重试，文字不会重复发送。' }, 502);
         throw error;

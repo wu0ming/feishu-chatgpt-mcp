@@ -10,6 +10,7 @@ import { largeFileFixture, verifyReads, verifyDocument } from './verify.mjs';
 import { classifyTool, failureOutcome, listActivity, recordActivity } from './activity.mjs';
 import { downloadUrl, fileDisposition, downloadTicketMs, downloadTicketPattern } from '../backend/drive-file.mjs';
 import { relayConfigured, relayRoute, relaySnapshot, cacheableRelayRead } from './relay.mjs';
+import { relayWatch } from './relay-watch.mjs';
 import { relayCache } from './relay-cache.mjs';
 import relayHtml from './relay.html';
 import relayCss from './relay.css';
@@ -82,7 +83,7 @@ async function callTool(name, args, env, viewer, request, rpcId = null) {
     const state = await connection(credentials);
     const configured = relayConfigured(env);
     const boundAccountMatches = configured && await credentials.ownerOpenId().catch(() => null) === env.FEISHU_RELAY_USER_OPEN_ID;
-    let cacheAvailable = false, cachedChats = 0;
+    let cacheAvailable = false, cachedChats = 0, watchStorageAvailable = false, watchedChats = 0;
     if (boundAccountMatches) {
       try {
         await env.DB.prepare('SELECT 1 FROM relay_cache LIMIT 1').first(); cacheAvailable = true;
@@ -92,8 +93,13 @@ async function callTool(name, args, env, viewer, request, rpcId = null) {
         cachedChats = found.filter(Boolean).length;
       }
       catch { /* Cache migration may not yet be installed. */ }
+      try {
+        watchedChats = Number(await env.DB.prepare('SELECT COUNT(*) AS total FROM relay_watch WHERE viewer = ? AND subject = ?')
+          .bind(viewer, env.FEISHU_RELAY_USER_OPEN_ID).first('total')) || 0;
+        watchStorageAvailable = true;
+      } catch { /* Watch migration may not yet be installed. */ }
     }
-    return { ...state, relay: { configured, boundAccountMatches, cacheAvailable, cachedChats } };
+    return { ...state, relay: { configured, boundAccountMatches, cacheAvailable, cachedChats, watchStorageAvailable, watchedChats } };
   }
   const kind = uploadKinds.get(name);
   if (kind) return upload(credentials, kind, () => readChatGPTAttachment(args.file, kind));
@@ -352,7 +358,7 @@ export default {
         const { credentials, cipher } = openSession(env, viewer);
         return await relayRoute(request, env, viewer, {
           json, privateHeaders, linkedUser: () => credentials.ownerOpenId(),
-          cache: relayCache(env.DB, cipher, viewer),
+          cache: relayCache(env.DB, cipher, viewer), watch: relayWatch(env.DB, cipher, viewer),
           read: async (args) => {
             const { operation, grant } = await getOperation(args, false, credentials);
             return invoke(operation, args, grant.token);

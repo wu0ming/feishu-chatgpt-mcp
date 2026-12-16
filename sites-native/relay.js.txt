@@ -7,16 +7,21 @@ const onlyBtn = byId('attachments-only');
 const searchInput = byId('search');
 const feed = byId('feed-scroll');
 const messages = byId('messages');
-const scopeButtons = $$('[data-scope]');
-const targetInputs = $$('input[name="target"]');
-const chats = {
-  hu: { label: '助手会话', rows: new Map(), cursor: '', more: false, loaded: false, error: '', cachedIds: new Set(), seen: 0 },
-  self: { label: '自聊', rows: new Map(), cursor: '', more: false, loaded: false, error: '', cachedIds: new Set(), seen: 0 }
-};
-const chatKeys = Object.keys(chats);
+const scopeButtons = () => $$('[data-scope]');
+const targetInputs = () => $$('input[name="target"]');
+const builtInKeys = ['hu', 'self'];
+const watchKey = /^watch_[0-9a-f-]{36}$/i;
+function chatState(label, options = {}) {
+  return { label, rows: new Map(), cursor: '', more: false, loaded: false, error: '', cachedIds: new Set(), seen: 0, ...options };
+}
+const chats = Object.assign(Object.create(null), {
+  hu: chatState('助手会话', { canSend: true }),
+  self: chatState('自聊', { canSend: true })
+});
+const chatKeys = () => Object.keys(chats);
 let scope = 'all', loading = false, sending = false, selected = null, onlyFiles = false, query = '';
 let attempt = null, toastTimer, loadingHistory = false, firstPaint = true, pendingNew = 0;
-let preferredTarget = 'hu';
+let preferredTarget = 'hu', targetNeedsChoice = false, refreshQueued = false;
 const TZ = 'Asia/Shanghai';
 const timestamp = new Intl.DateTimeFormat('zh-CN', { timeZone: TZ, dateStyle: 'short', timeStyle: 'short' });
 const clock = new Intl.DateTimeFormat('zh-CN', { timeZone: TZ, hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -24,7 +29,7 @@ const hm = new Intl.DateTimeFormat('zh-CN', { timeZone: TZ, hour: '2-digit', min
 const dayKey = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' });
 const dayLong = new Intl.DateTimeFormat('zh-CN', { timeZone: TZ, month: 'long', day: 'numeric', weekday: 'short' });
 const dayShort = new Intl.DateTimeFormat('zh-CN', { timeZone: TZ, month: 'numeric', day: 'numeric' });
-const visibleKeys = () => scope === 'all' ? chatKeys : [scope];
+const visibleKeys = () => scope === 'all' ? chatKeys() : (chats[scope] ? [scope] : []);
 const coarse = matchMedia('(pointer: coarse)').matches;
 
 function node(tag, className, text) {
@@ -173,12 +178,13 @@ async function copy(text) {
   }
 }
 function label(chat) { return chats[chat]?.label || '会话'; }
-function currentTarget() { return targetInputs.find(input => input.checked)?.value || ''; }
+function currentTarget() { return targetInputs().find(input => input.checked)?.value || ''; }
 function setTarget(value, { remember = false } = {}) {
-  for (const input of targetInputs) input.checked = input.value === value;
+  for (const input of targetInputs()) input.checked = input.value === value;
+  if (value) targetNeedsChoice = false;
   // Explicit recipient choices survive view switches during this page visit,
   // but a fresh load always begins at the assistant conversation target.
-  if (remember && chats[value]) preferredTarget = value;
+  if (remember && chats[value]?.canSend) preferredTarget = value;
   if (composer.dataset.needTarget === 'true') sendStatus('');
   composer.dataset.needTarget = 'false';
   setSendButton();
@@ -276,14 +282,15 @@ function fileLink(item, att) {
 }
 function renderItem(item, prev, q) {
   const row = node('li', 'msg');
+  const theme = builtInKeys.includes(item.chat) ? item.chat : 'watch';
   row.dataset.message = `${item.chat}:${item.id}`;
   const cont = prev && prev.chat === item.chat && prev.sender === item.sender && item.ms - prev.ms < 5 * 60e3 && !q;
   if (cont) row.classList.add('cont');
-  const av = node('span', `av ${item.chat}`, initial(item.sender || '飞书'));
+  const av = node('span', `av ${theme}`, initial(item.sender || '飞书'));
   av.setAttribute('aria-hidden', 'true');
   const head = node('div', 'msg-head');
   head.append(node('strong', '', item.sender || '飞书'));
-  if (scope === 'all') head.append(node('span', `tag ${item.chat}`, label(item.chat)));
+  if (scope === 'all') head.append(node('span', `tag ${theme}`, label(item.chat)));
   if (item.ms > 0) {
     const date = new Date(item.ms);
     if (!Number.isNaN(date.valueOf())) {
@@ -436,7 +443,7 @@ function previewText(row) {
 function updateSidebar() {
   markSeen();
   let latestAll = null, unreadAll = 0;
-  for (const k of chatKeys) {
+  for (const k of chatKeys()) {
     const rows = [...chats[k].rows.values()];
     const latest = rows.reduce((a, b) => (!a || b.ms > a.ms ? b : a), null);
     document.querySelector(`[data-preview="${k}"]`).textContent = latest ? previewText(latest)
@@ -446,6 +453,7 @@ function updateSidebar() {
     const badge = document.querySelector(`[data-unread="${k}"]`);
     badge.hidden = !unread;
     badge.textContent = unread > 99 ? '99+' : String(unread);
+    badge.title = `${unread} 条站内新增`;
     unreadAll += unread;
     if (latest && (!latestAll || latest.ms > latestAll.ms)) latestAll = latest;
   }
@@ -454,6 +462,7 @@ function updateSidebar() {
   const allBadge = document.querySelector('[data-unread="all"]');
   allBadge.hidden = !unreadAll || scope === 'all';
   allBadge.textContent = String(unreadAll);
+  allBadge.title = `${unreadAll} 条站内新增`;
 }
 function syncTime(value, format) {
   try { return format.format(new Date(value)); }
@@ -494,9 +503,11 @@ function setCursor(state, result, history) {
   state.cursor = state.more ? cursor : '';
 }
 async function loadCache(chat) {
+  const state = chats[chat];
+  if (!state) return;
   try {
     const result = await request(`/api/relay/cache?${new URLSearchParams({ chat })}`, { signal: AbortSignal.timeout(4500) });
-    const state = chats[chat];
+    if (chats[chat] !== state) return;
     const cachedAt = numberTime(result.cachedAt);
     if (state.liveAt || !cachedAt || !Array.isArray(result.items)) return;
     resultLabel(state, result);
@@ -518,9 +529,11 @@ async function loadCache(chat) {
 }
 async function load(chat, history) {
   const state = chats[chat];
+  if (!state) return [];
   const params = new URLSearchParams({ chat });
   if (history && state.cursor) params.set('cursor', state.cursor);
   const result = await request(`/api/relay/messages?${params}`, { signal: AbortSignal.timeout(25000) });
+  if (chats[chat] !== state) return [];
   if (!Array.isArray(result.items)) throw new Error('飞书返回了异常的消息列表');
   resultLabel(state, result);
   const relayed = result.items.filter(item => item?.id).map(item => rowFrom(chat, item));
@@ -557,9 +570,20 @@ async function load(chat, history) {
   if (firstLive && !state.seen) state.seen = relayed.reduce((m, r) => Math.max(m, r.ms), 0);
   return history || firstLive ? [] : added;
 }
+async function concurrent(keys, action, cap = 3) {
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(cap, keys.length) }, async () => {
+    while (i < keys.length) await action(keys[i++]);
+  }));
+}
+function requestRefresh() {
+  if (loading) refreshQueued = true;
+  else refresh();
+}
 async function refresh(history = false) {
   if (loading) return;
-  const keys = history ? visibleKeys().filter(chat => chats[chat].more) : chatKeys;
+  const view = scope;
+  const keys = history ? visibleKeys().filter(chat => chats[chat]?.more) : chatKeys();
   if (!keys.length) return;
   loading = true;
   loadingHistory = history;
@@ -568,26 +592,35 @@ async function refresh(history = false) {
   byId('older').disabled = true;
   if (history) byId('older').textContent = '正在加载…';
   const fresh = new Set();
-  await Promise.all(keys.map(async chat => {
+  await concurrent(keys, async chat => {
+    const state = chats[chat];
+    if (!state) return;
     try { for (const id of await load(chat, history)) fresh.add(id); }
-    catch (error) { chats[chat].error = error?.message || '暂时无法读取'; }
-    refreshLabels();
-  }));
+    catch (error) { if (chats[chat] === state) state.error = error?.message || '暂时无法读取'; }
+  });
+  refreshLabels();
   loading = false;
   loadingHistory = false;
   byId('refresh').disabled = false;
   const visibleFresh = [...fresh].filter(id => visibleKeys().includes(id.split(':')[0]));
   if (!history && visibleFresh.length && !nearBottom()) pendingNew += visibleFresh.length;
-  render({ mode: history ? 'older' : 'keep', freshIds: fresh });
+  render({ mode: history && scope === view ? 'older' : 'keep', freshIds: fresh });
+  if (refreshQueued) {
+    refreshQueued = false;
+    if (!document.hidden) refresh();
+  }
 }
 
 /* ---------- scope / filters ---------- */
 function setScope(next) {
+  if (next !== 'all' && !chats[next]) next = 'all';
   const changed = next !== scope;
   scope = next;
-  for (const button of scopeButtons) button.setAttribute('aria-pressed', String(button.dataset.scope === scope));
-  if ((!draft.value.trim() && !selected) || !currentTarget()) {
-    setTarget(scope === 'all' ? preferredTarget : scope);
+  for (const button of scopeButtons()) button.setAttribute('aria-pressed', String(button.dataset.scope === scope));
+  if (!draft.value.trim() && !selected) {
+    setTarget(chats[scope]?.canSend ? scope : (chats[preferredTarget]?.canSend ? preferredTarget : 'hu'));
+  } else if (!currentTarget() && !targetNeedsChoice) {
+    setTarget(chats[scope]?.canSend ? scope : 'hu');
   }
   refreshLabels();
   if (changed) { pendingNew = 0; render({ mode: 'bottom' }); }
@@ -644,7 +677,7 @@ function removeFile() {
 function setComposerBusy(busy) {
   sending = busy;
   composer.dataset.busy = String(busy);
-  for (const el of [draft, byId('pick-file'), byId('pick-image'), byId('remove-file'), ...targetInputs]) el.disabled = busy;
+  for (const el of [draft, byId('pick-file'), byId('pick-image'), byId('remove-file'), ...targetInputs()]) el.disabled = busy;
   setSendButton();
 }
 function autosize() {
@@ -652,7 +685,10 @@ function autosize() {
   draft.style.height = `${Math.min(draft.scrollHeight, 220)}px`;
 }
 
-scopeButtons.forEach(button => button.addEventListener('click', () => setScope(button.dataset.scope)));
+document.querySelector('.chat-list').addEventListener('click', event => {
+  const button = event.target.closest('[data-scope]');
+  if (button) setScope(button.dataset.scope);
+});
 byId('refresh').addEventListener('click', () => refresh());
 byId('older').addEventListener('click', () => refresh(true));
 byId('jump').addEventListener('click', () => { feed.scrollTo({ top: feed.scrollHeight, behavior: 'smooth' }); pendingNew = 0; });
@@ -660,7 +696,12 @@ feed.addEventListener('scroll', () => {
   if (nearBottom()) { pendingNew = 0; updateSidebar(); }
   updateJump();
 }, { passive: true });
-targetInputs.forEach(input => input.addEventListener('change', () => { attempt = null; setTarget(input.value, { remember: true }); }));
+byId('target-options').addEventListener('change', event => {
+  const input = event.target;
+  if (input?.name !== 'target' || !chats[input.value]?.canSend) return;
+  attempt = null;
+  setTarget(input.value, { remember: true });
+});
 draft.addEventListener('input', () => { attempt = null; autosize(); setSendButton(); });
 draft.addEventListener('keydown', e => {
   if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229) return;
@@ -719,10 +760,10 @@ composer.addEventListener('submit', async e => {
   const chat = currentTarget();
   const text = draft.value;
   if (sending || (!text.trim() && !selected)) return;
-  if (!chats[chat]) {
+  if (!chats[chat]?.canSend) {
     composer.dataset.needTarget = 'true';
     sendStatus('先选择要发送到哪个会话。', 'error');
-    targetInputs[0]?.focus();
+    targetInputs()[0]?.focus();
     return;
   }
   if (!attempt || attempt.chat !== chat || attempt.text !== text || attempt.selected !== selected) attempt = { chat, text, selected, uuid: crypto.randomUUID() };
@@ -771,13 +812,316 @@ document.addEventListener('keydown', e => {
   else if (!typing && e.key === '/') { e.preventDefault(); draft.focus(); }
 });
 
+/* ---------- watched conversation management ---------- */
+const watchDialog = byId('watch-dialog');
+const watchSearch = byId('watch-search');
+let managerLoading = false, managerBusy = false, managerFetched = false;
+let managerError = '', findTimer, finder, findCursor = '', findResults = [], findMore = false, searching = false;
+let findRequested = false, lastFindCount = 0;
+const typeLabel = type => ({ group: '群聊', p2p: '单聊', unknown: '会话' }[type] || '会话');
+function managementStatus(text, error = false) {
+  const status = byId('watch-status');
+  status.dataset.state = error ? 'error' : '';
+  status.textContent = text;
+}
+function addCatalogChat(meta) {
+  if (!meta || typeof meta.key !== 'string' || (!builtInKeys.includes(meta.key) && !watchKey.test(meta.key))) return false;
+  const key = meta.key;
+  const builtIn = builtInKeys.includes(key);
+  const name = typeof meta.label === 'string' ? meta.label.trim().slice(0,90) : '';
+  const newWatch = !chats[key];
+  const state = chats[key] || (chats[key] = chatState('飞书会话'));
+  if (name) state.label = name;
+  state.canSend = builtIn || meta.canSend === true;
+  state.removable = !builtIn && meta.removable === true;
+  state.type = ['group','p2p','unknown'].includes(meta.type) ? meta.type : 'unknown';
+  return newWatch;
+}
+function modeText(state) {
+  return state.removable ? (state.canSend ? '已开启发送' : '仅监听') : '固定会话';
+}
+function newSidebarEntry(key) {
+  const state = chats[key];
+  const button = node('button','chat-item');
+  button.type = 'button';
+  button.dataset.scope = key;
+  button.setAttribute('aria-pressed', String(scope === key));
+  button.title = `${state.label} · ${modeText(state)}`;
+  const avatar = node('span','chat-avatar watch',initial(state.label));
+  avatar.dataset.initial = key;
+  avatar.setAttribute('aria-hidden','true');
+  const meta = node('span','chat-meta');
+  const line = node('span','chat-name-line');
+  const name = node('span','chat-name',state.label);
+  name.dataset.label = key;
+  line.append(name,node('span','chat-mode',state.canSend ? '' : '仅监听'));
+  const preview = node('span','chat-preview','正在读取…');
+  preview.dataset.preview = key;
+  meta.append(line,preview);
+  const side = node('span','chat-side');
+  const time = node('span','chat-time');
+  time.dataset.time = key;
+  const unread = node('span','unread');
+  unread.dataset.unread = key;
+  unread.hidden = true;
+  side.append(time,unread);
+  button.append(avatar,meta,side);
+  return button;
+}
+function rebuildWatchedControls(previous = currentTarget()) {
+  const side = document.createDocumentFragment();
+  const targets = document.createDocumentFragment();
+  for (const key of chatKeys().filter(k => !builtInKeys.includes(k))) {
+    const state = chats[key];
+    side.append(newSidebarEntry(key));
+    if (state.canSend) {
+      const option = node('label','target watch');
+      const input = node('input');
+      input.type = 'radio';
+      input.name = 'target';
+      input.value = key;
+      input.disabled = sending;
+      const name = node('span','',state.label);
+      name.dataset.label = key;
+      name.title = state.label;
+      option.append(input,name);
+      targets.append(option);
+    }
+  }
+  byId('watch-sidebar').replaceChildren(side);
+  byId('watch-targets').replaceChildren(targets);
+  if (!chats[preferredTarget]?.canSend) preferredTarget = 'hu';
+  if (previous && !chats[previous]?.canSend) {
+    attempt = null;
+    if (draft.value.trim() || selected) {
+      setTarget('');
+      targetNeedsChoice = true;
+      composer.dataset.needTarget = 'true';
+      sendStatus('原会话已移除或停用发送，请重新选择收件会话。','error');
+    } else setTarget('hu');
+  } else if (previous) setTarget(previous);
+  else if (!targetNeedsChoice) setTarget('hu');
+
+  if (scope !== 'all' && !chats[scope]) {
+    setScope('all');
+  } else {
+    refreshLabels();
+    render();
+  }
+}
+function managerRow(name, subtitle, actions) {
+  const row = node('li','watch-row');
+  const meta = node('div','watch-row-meta');
+  const title = node('strong','',name);
+  title.title = name;
+  meta.append(title,node('small','',subtitle));
+  const controls = node('div','watch-row-actions');
+  for (const button of actions) controls.append(button);
+  row.append(meta,controls);
+  return row;
+}
+function managerButton(name, callback, { disabled = false, className = '' } = {}) {
+  const button = node('button',className,name);
+  button.type = 'button';
+  button.disabled = disabled || managerBusy || managerLoading || sending;
+  if (callback) button.addEventListener('click',callback);
+  return button;
+}
+function renderSaved() {
+  const list = byId('watch-saved');
+  const rows = document.createDocumentFragment();
+  for (const key of chatKeys()) {
+    const state = chats[key];
+    const actions = state.removable ? [
+      managerButton(state.canSend ? '关闭发送' : '开启发送', () => toggleWatchedSend(key,!state.canSend)),
+      managerButton('移除', () => removeWatched(key), {className:'watch-remove'})
+    ] : [];
+    rows.append(managerRow(state.label,`${typeLabel(state.type)} · ${modeText(state)}`,actions));
+  }
+  list.replaceChildren(rows);
+  renderWatchSearch();
+}
+function renderWatchSearch() {
+  const list = byId('watch-results');
+  const hint = byId('watch-hint');
+  const more = byId('watch-more');
+  if (searching) hint.textContent = '正在查找飞书会话…';
+  else if (managerError) hint.textContent = managerError;
+  else if (!findRequested) hint.textContent = '可搜索名称，或直接浏览飞书会话。';
+  else if (!lastFindCount && findMore) hint.textContent = '本批无匹配，可继续查找。';
+  else hint.textContent = findResults.length ? '选择一个会话添加。' : '没有匹配的会话。';
+  const rows = document.createDocumentFragment();
+  for (const entry of findResults) {
+    const disabled = entry.added || !entry.ticket;
+    rows.append(managerRow(entry.label,typeLabel(entry.type),[
+      managerButton(entry.added ? '已添加' : '添加', () => saveWatched(entry),{disabled})
+    ]));
+  }
+  list.replaceChildren(rows);
+  more.hidden = !findMore;
+  more.disabled = searching || managerBusy;
+}
+async function loadSavedChats() {
+  if (managerLoading) return;
+  managerLoading = true;
+  renderSaved();
+  try {
+    const result = await request('/api/relay/chats',{signal:AbortSignal.timeout(9000)});
+    if (!Array.isArray(result.items)) throw new Error('读取会话清单失败');
+    const targetBefore = currentTarget();
+    const returned = new Set(result.items.map(meta => meta?.key));
+    for (const key of chatKeys()) if (!builtInKeys.includes(key) && !returned.has(key)) delete chats[key];
+    const added = result.items.filter(addCatalogChat).map(meta => meta.key);
+    managerFetched = true;
+    managementStatus('');
+    rebuildWatchedControls(targetBefore);
+    if (added.length) {
+      concurrent(added,loadCache);
+      requestRefresh();
+    }
+  } catch (error) {
+    managementStatus(`未能读取已保存会话：${error.message}`,true);
+  } finally {
+    managerLoading = false;
+    renderSaved();
+  }
+}
+function resetSearch() {
+  finder?.abort();
+  finder = null;
+  clearTimeout(findTimer);
+  findCursor = '';
+  findResults = [];
+  findMore = false;
+  searching = false;
+  findRequested = false;
+  lastFindCount = 0;
+  managerError = '';
+}
+async function searchWatched(next = false, browse = false) {
+  const q = watchSearch.value.trim();
+  if ((!q && !browse && !next) || (next && (!findCursor || searching))) return;
+  const previous = next ? findCursor : '';
+  if (!next) resetSearch();
+  const controller = new AbortController();
+  finder = controller;
+  findRequested = true;
+  searching = true;
+  managerError = '';
+  renderWatchSearch();
+  const params = new URLSearchParams({q});
+  if (previous) params.set('cursor',previous);
+  const timeout = setTimeout(() => controller.abort('timeout'),28000);
+  try {
+    const data = await request(`/api/relay/chats/search?${params}`,{signal:controller.signal});
+    if (finder !== controller || controller.signal.aborted) return;
+    const results = (Array.isArray(data.items) ? data.items : []).filter(item => typeof item?.label === 'string' && item.label.trim()).map(item => ({
+      label:item.label.slice(0,90), type:item.type, added:item.added === true, ticket:typeof item.ticket === 'string' ? item.ticket : ''
+    }));
+    lastFindCount = results.length;
+    findResults = (next ? findResults.concat(results) : results).slice(0,100);
+    findCursor = typeof data.cursor === 'string' ? data.cursor : '';
+    findMore = Boolean(data.hasMore && findCursor && findCursor !== previous && findResults.length < 100);
+  } catch (error) {
+    if (finder === controller) managerError = controller.signal.reason === 'timeout'
+      ? '搜索超时，稍后重试。' : `搜索失败：${error.message}`;
+  } finally {
+    clearTimeout(timeout);
+    if (finder === controller) {
+      searching = false;
+      renderWatchSearch();
+    }
+  }
+}
+async function changeWatch(path, init, apply) {
+  if (managerBusy || managerLoading || sending) return;
+  managerBusy = true;
+  managementStatus('正在保存…');
+  renderSaved();
+  try {
+    const result = await request(path,{signal:AbortSignal.timeout(15000),...init});
+    const summary = await apply(result);
+    managementStatus(summary || '已更新');
+  } catch (error) {
+    managementStatus(`未能保存：${error.message}`,true);
+  } finally {
+    managerBusy = false;
+    renderSaved();
+  }
+}
+function jsonMutation(method,payload) {
+  return {method,headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)};
+}
+function saveWatched(entry) {
+  if (!entry.ticket || entry.added) return;
+  return changeWatch('/api/relay/chats',jsonMutation('POST',{ticket:entry.ticket}),result => {
+    const meta = result.chat;
+    if (!watchKey.test(meta?.key ?? '')) throw new Error('飞书未确认要添加的会话');
+    const targetBefore = currentTarget();
+    const added = addCatalogChat(meta);
+    entry.added = true;
+    rebuildWatchedControls(targetBefore);
+    if (added) {
+      loadCache(meta.key);
+      requestRefresh();
+    }
+    return `已添加「${label(meta.key)}」`;
+  });
+}
+function removeWatched(key) {
+  if (!chats[key]?.removable) return;
+  const name = label(key);
+  return changeWatch(`/api/relay/chats?${new URLSearchParams({chat:key})}`,{method:'DELETE'},() => {
+    const targetBefore = currentTarget();
+    delete chats[key];
+    rebuildWatchedControls(targetBefore);
+    if (findRequested && watchDialog.open) searchWatched(false, !watchSearch.value.trim());
+    return `已移除监听「${name}」。飞书原消息不受影响。`;
+  });
+}
+function toggleWatchedSend(key,enabled) {
+  if (!chats[key]?.removable) return;
+  return changeWatch('/api/relay/chats/send-enabled',jsonMutation('POST',{chat:key,enabled}),result => {
+    if (result.chat?.key !== key || result.chat.canSend !== enabled) throw new Error('未确认会话的发送设置');
+    const targetBefore = currentTarget();
+    addCatalogChat(result.chat);
+    rebuildWatchedControls(targetBefore);
+    return enabled ? `已为「${label(key)}」开启发送，当前目标未改变。` : `「${label(key)}」现仅监听。`;
+  });
+}
+byId('watch-open').addEventListener('click',() => {
+  watchDialog.showModal();
+  renderSaved();
+  if (!managerFetched) loadSavedChats();
+  watchSearch.focus();
+});
+byId('watch-close').addEventListener('click',() => watchDialog.close());
+watchDialog.addEventListener('close',() => {
+  if (searching) resetSearch();
+  byId('watch-open').focus();
+});
+watchSearch.addEventListener('input',() => {
+  resetSearch();
+  if (watchSearch.value.trim()) {
+    searching = true;
+    findTimer = setTimeout(() => searchWatched(),300);
+  }
+  renderWatchSearch();
+});
+byId('watch-browse').addEventListener('click',() => {
+  watchSearch.value = '';
+  searchWatched(false,true);
+});
+byId('watch-more').addEventListener('click',() => searchWatched(true));
+
 /* ---------- boot ---------- */
 if (!redirectLegacyAttachment()) {
   if (coarse) byId('key-hint').hidden = true;
   setScope('all');
   render({ mode: 'bottom' });
-  for (const chat of chatKeys) loadCache(chat);
+  for (const chat of builtInKeys) loadCache(chat);
   refresh();
+  loadSavedChats();
   checkConnection();
   setInterval(() => { if (!document.hidden) refresh(); }, 15000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
