@@ -1,21 +1,30 @@
 const byId = id => document.getElementById(id);
+const $$ = sel => [...document.querySelectorAll(sel)];
+const main = byId('main');
 const composer = byId('composer');
-const target = byId('target');
 const draft = byId('draft');
-const only = byId('attachments-only');
+const onlyBtn = byId('attachments-only');
+const searchInput = byId('search');
 const feed = byId('feed-scroll');
 const messages = byId('messages');
-const scopeButtons = [...document.querySelectorAll('[data-scope]')];
+const scopeButtons = $$('[data-scope]');
+const targetInputs = $$('input[name="target"]');
 const chats = {
-  hu: { label: '助手会话', rows: new Map(), cursor: '', more: false, loaded: false, error: '', cachedIds: new Set() },
-  self: { label: '自聊', rows: new Map(), cursor: '', more: false, loaded: false, error: '', cachedIds: new Set() }
+  hu: { label: '助手会话', rows: new Map(), cursor: '', more: false, loaded: false, error: '', cachedIds: new Set(), seen: 0 },
+  self: { label: '自聊', rows: new Map(), cursor: '', more: false, loaded: false, error: '', cachedIds: new Set(), seen: 0 }
 };
 const chatKeys = Object.keys(chats);
-let scope = 'all', loading = false, sending = false, selected = null;
-let attempt = null, toastTimer, loadingHistory = false;
-const timestamp = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'short' });
-const clock = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+let scope = 'all', loading = false, sending = false, selected = null, onlyFiles = false, query = '';
+let attempt = null, toastTimer, loadingHistory = false, firstPaint = true, pendingNew = 0;
+const TZ = 'Asia/Shanghai';
+const timestamp = new Intl.DateTimeFormat('zh-CN', { timeZone: TZ, dateStyle: 'short', timeStyle: 'short' });
+const clock = new Intl.DateTimeFormat('zh-CN', { timeZone: TZ, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+const hm = new Intl.DateTimeFormat('zh-CN', { timeZone: TZ, hour: '2-digit', minute: '2-digit' });
+const dayKey = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' });
+const dayLong = new Intl.DateTimeFormat('zh-CN', { timeZone: TZ, month: 'long', day: 'numeric', weekday: 'short' });
+const dayShort = new Intl.DateTimeFormat('zh-CN', { timeZone: TZ, month: 'numeric', day: 'numeric' });
 const visibleKeys = () => scope === 'all' ? chatKeys : [scope];
+const coarse = matchMedia('(pointer: coarse)').matches;
 
 function node(tag, className, text) {
   const el = document.createElement(tag);
@@ -23,6 +32,19 @@ function node(tag, className, text) {
   if (text != null) el.textContent = text;
   return el;
 }
+function svg(path, size = 16) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const el = document.createElementNS(ns, 'svg');
+  for (const [k, v] of Object.entries({ viewBox: '0 0 24 24', width: size, height: size, fill: 'none', stroke: 'currentColor', 'stroke-width': '1.9', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' })) el.setAttribute(k, v);
+  const p = document.createElementNS(ns, 'path');
+  p.setAttribute('d', path);
+  el.append(p);
+  return el;
+}
+const ICON = {
+  copy: 'M9 9h10v10H9zM5 15V5h10',
+  download: 'M12 4v11m-4-4 4 4 4-4M5 19h14'
+};
 
 async function request(url, init = {}) {
   const res = await fetch(url, { credentials: 'same-origin', cache: 'no-store', ...init });
@@ -35,29 +57,26 @@ async function request(url, init = {}) {
   }
   return json;
 }
+
+/* ---------- connection status ---------- */
 const statusArea = byId('connection-status');
 const statusButton = byId('status-toggle');
 const statusPanel = byId('status-panel');
-let statusPinned = false, statusHovered = false, statusDismissed = false;
-let statusLoading = false, statusChecked = 0;
+let statusOpen = false, statusLoading = false, statusChecked = 0;
 
-function displayStatusPanel() {
-  const open = statusPinned || (statusHovered && !statusDismissed);
+function setStatusOpen(open, { focusBack = false } = {}) {
+  statusOpen = open;
   statusPanel.hidden = !open;
   statusButton.setAttribute('aria-expanded', String(open));
-  statusButton.setAttribute('aria-label', open ? '收起联通状态' : '展开联通状态');
   if (open && Date.now() - statusChecked > 60000) checkConnection();
+  if (!open && focusBack) statusButton.focus();
 }
-function closeStatusPanel() {
-  statusPinned = false;
-  statusDismissed = true;
-  displayStatusPanel();
-}
-function statusPill(id, state, title) {
-  const pill = byId(id);
-  pill.dataset.state = state;
-  pill.title = title;
-  pill.setAttribute('aria-label', title);
+function statusDot(id, state, title) {
+  for (const el of [byId(id), byId(`${id}-dot`)]) {
+    if (!el) continue;
+    el.dataset.state = state;
+    el.title = title;
+  }
 }
 function showConnectionError(value) {
   const error = byId('status-error');
@@ -69,8 +88,9 @@ async function checkConnection() {
   statusLoading = true;
   const check = byId('status-refresh');
   check.disabled = true;
+  check.textContent = '检查中…';
   try {
-    const { runtime, connection, tenant, user, checkedAt } = await request('/api/status', {signal:AbortSignal.timeout(12000)});
+    const { runtime, connection, tenant, user, checkedAt } = await request('/api/status', { signal: AbortSignal.timeout(12000) });
     const connected = connection?.outcome === 'ok';
     const appReady = tenant?.ready === true;
     const batches = Array.isArray(user?.batches) ? user.batches : [];
@@ -87,55 +107,37 @@ async function checkConnection() {
     byId('status-link-detail').textContent = linkDetails;
     byId('status-app-detail').textContent = appReady ? `可用${Number.isFinite(tenant.scopes) ? ` · ${tenant.scopes} 项权限` : ''}` : '不可用';
     byId('status-user-detail').textContent = [userLabel, scopes !== null && expected !== null ? `${scopes}/${expected} 项权限` : null, batches.length ? `${count}/${batches.length} 批` : null].filter(Boolean).join(' · ');
-    statusPill('status-mcp', connected?'ok':'bad', `MCP：${linkDetails}`);
-    statusPill('status-app', appReady?'ok':'bad', `应用：${appReady?'可用':'不可用'}`);
-    statusPill('status-user', complete?'ok':userReady?'warning':'bad', `用户：${userLabel}`);
+    statusDot('status-mcp', connected ? 'ok' : 'bad', `MCP：${linkDetails}`);
+    statusDot('status-app', appReady ? 'ok' : 'bad', `应用：${appReady ? '可用' : '不可用'}`);
+    statusDot('status-user', complete ? 'ok' : userReady ? 'warning' : 'bad', `用户：${userLabel}`);
+    const bad = [!connected, !appReady, !userReady].filter(Boolean).length;
+    byId('status-summary').textContent = bad ? `${bad} 项异常` : complete ? '全部正常' : '部分授权';
     const failures = [
       !connected && connection?.outcome === 'protocol_error' ? 'MCP 响应异常' : null,
       !appReady && typeof tenant?.reason === 'string' ? tenant.reason : null,
       !userReady && typeof user?.reason === 'string' ? user.reason : null
     ].filter(Boolean);
-    showConnectionError(failures.join('；').slice(0,260));
-    byId('status-checked').textContent = `检查时间 ${clock.format(new Date(Number.isFinite(checkedAt) ? checkedAt : Date.now()))}`;
+    showConnectionError(failures.join('；').slice(0, 260));
+    byId('status-checked').textContent = `检查于 ${clock.format(new Date(Number.isFinite(checkedAt) ? checkedAt : Date.now()))}`;
   } catch (error) {
-    for (const id of ['status-mcp','status-app','status-user']) statusPill(id, 'bad', '联通状态暂不可用');
-    for (const id of ['status-runtime','status-link-detail','status-app-detail','status-user-detail']) byId(id).textContent = '—';
+    for (const id of ['status-mcp', 'status-app', 'status-user']) statusDot(id, 'bad', '联通状态暂不可用');
+    for (const id of ['status-runtime', 'status-link-detail', 'status-app-detail', 'status-user-detail']) byId(id).textContent = '—';
+    byId('status-summary').textContent = '状态不可用';
     byId('status-checked').textContent = '';
     showConnectionError(error.message || '暂时无法读取联通状态');
   } finally {
     statusLoading = false;
     statusChecked = Date.now();
     check.disabled = false;
+    check.textContent = '重新检查';
   }
 }
-statusArea.addEventListener('pointerenter', e => {
-  if (e.pointerType !== 'mouse') return;
-  statusHovered = true;
-  displayStatusPanel();
-});
-statusArea.addEventListener('pointerleave', e => {
-  if (e.pointerType !== 'mouse') return;
-  statusHovered = false;
-  statusDismissed = false;
-  displayStatusPanel();
-});
-statusButton.addEventListener('click', () => {
-  if (statusPinned) return closeStatusPanel();
-  statusPinned = true;
-  statusDismissed = false;
-  displayStatusPanel();
-});
+statusButton.addEventListener('click', () => setStatusOpen(!statusOpen));
 byId('status-refresh').addEventListener('click', checkConnection);
 document.addEventListener('pointerdown', e => {
-  if (!statusPanel.hidden && !statusArea.contains(e.target)) closeStatusPanel();
+  if (statusOpen && !statusArea.contains(e.target)) setStatusOpen(false);
 });
-document.addEventListener('keydown', e => {
-  if (e.key === 'Escape' && !statusPanel.hidden) {
-    const focusInside = statusArea.contains(document.activeElement);
-    closeStatusPanel();
-    if (focusInside) statusButton.focus();
-  }
-});
+
 function redirectLegacyAttachment() {
   const hash = location.hash;
   if (!/^#(?:download|preview)(?:[=&]|$)/i.test(hash ?? '')) return false;
@@ -143,17 +145,18 @@ function redirectLegacyAttachment() {
   return true;
 }
 
+/* ---------- small helpers ---------- */
 function notify(text) {
   const toast = byId('toast');
   toast.textContent = text;
   toast.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { toast.hidden = true; }, 2600);
+  toastTimer = setTimeout(() => { toast.hidden = true; }, 2400);
 }
 async function copy(text) {
   try {
     await navigator.clipboard.writeText(text);
-    notify('已复制消息');
+    notify('已复制');
   } catch {
     const el = node('textarea', 'visually-hidden');
     el.value = text;
@@ -165,18 +168,33 @@ async function copy(text) {
     try { success = document.execCommand('copy'); } catch { /* Manual selection remains available. */ }
     el.remove();
     focus?.focus();
-    notify(success ? '已复制消息' : '无法访问剪贴板，请选中文字后复制');
+    notify(success ? '已复制' : '无法访问剪贴板，请选中文字后复制');
   }
 }
 function label(chat) { return chats[chat]?.label || '会话'; }
+function currentTarget() { return targetInputs.find(input => input.checked)?.value || ''; }
+function setTarget(value) {
+  for (const input of targetInputs) input.checked = input.value === value;
+  try { if (value) localStorage.setItem('relay.target', value); } catch { /* storage optional */ }
+  if (composer.dataset.needTarget === 'true') sendStatus('');
+  composer.dataset.needTarget = 'false';
+  setSendButton();
+}
+function initial(name) {
+  const s = String(name || '').trim();
+  return s ? [...s][0].toUpperCase() : '?';
+}
 function refreshLabels() {
-  for (const button of scopeButtons) {
-    const chat = button.dataset.scope;
-    if (chats[chat]) button.textContent = label(chat);
+  for (const el of $$('[data-label]')) {
+    const chat = el.dataset.label;
+    if (chats[chat]) el.textContent = label(chat);
   }
-  for (const option of target.options) {
-    if (chats[option.value]) option.textContent = label(option.value);
+  for (const el of $$('[data-initial]')) {
+    const chat = el.dataset.initial;
+    if (chats[chat]) el.textContent = initial(label(chat));
   }
+  byId('chat-title').textContent = scope === 'all' ? '全部会话' : label(scope);
+  document.title = scope === 'all' ? '飞书中转站' : `${label(scope)} · 飞书中转站`;
 }
 function numberTime(value) {
   if (typeof value === 'number' || (typeof value === 'string' && /^\d+$/.test(value))) {
@@ -185,93 +203,254 @@ function numberTime(value) {
   }
   return Date.parse(value) || 0;
 }
+function fmtSize(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toLocaleString('zh-CN', { maximumFractionDigits: 1 })} KB`;
+  return `${(bytes / 1024 / 1024).toLocaleString('zh-CN', { maximumFractionDigits: 1 })} MB`;
+}
+function ext(name, type) {
+  if (type === 'image') return 'IMG';
+  const m = /\.([a-z0-9]{1,5})$/i.exec(name || '');
+  return m ? m[1].toUpperCase() : 'FILE';
+}
+function dayLabel(ms) {
+  const k = dayKey.format(new Date(ms));
+  if (k === dayKey.format(new Date())) return '今天';
+  if (k === dayKey.format(new Date(Date.now() - 864e5))) return '昨天';
+  return dayLong.format(new Date(ms));
+}
+function shortTime(ms) {
+  if (!ms) return '';
+  return dayKey.format(new Date(ms)) === dayKey.format(new Date()) ? hm.format(new Date(ms)) : dayShort.format(new Date(ms));
+}
+
+/* Text with safe links and search highlight, built from DOM nodes only. */
+const URL_RE = /https?:\/\/[^\s<>"'，。；、）)]+/g;
+function richText(text, q) {
+  const frag = document.createDocumentFragment();
+  let last = 0;
+  const pushText = s => {
+    if (!q) return frag.append(s);
+    const lower = s.toLowerCase();
+    let i = 0, j;
+    while ((j = lower.indexOf(q, i)) !== -1) {
+      if (j > i) frag.append(s.slice(i, j));
+      frag.append(node('mark', '', s.slice(j, j + q.length)));
+      i = j + q.length;
+    }
+    if (i < s.length) frag.append(s.slice(i));
+  };
+  for (const m of text.matchAll(URL_RE)) {
+    if (m.index > last) pushText(text.slice(last, m.index));
+    const a = node('a', '', m[0]);
+    a.href = m[0];
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    frag.append(a);
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) pushText(text.slice(last));
+  return frag;
+}
+
+/* ---------- rendering ---------- */
 function fileLink(item, att) {
   if (!att?.key || !['image', 'file'].includes(att.type)) return null;
   const fileName = att.name || (att.type === 'image' ? '图片' : '附件');
   const href = new URL('/api/relay/download', location.origin);
-  for (const [key, val] of Object.entries({chat:item.chat, messageId:att.messageId || item.id, key:att.key, type:att.type, name:att.name || ''})) href.searchParams.set(key, val);
+  for (const [key, val] of Object.entries({ chat: item.chat, messageId: att.messageId || item.id, key: att.key, type: att.type, name: att.name || '' })) href.searchParams.set(key, val);
   const a = node('a', 'file');
   a.href = href.href;
   a.setAttribute('download', att.name || '');
   a.setAttribute('aria-label', `下载 ${fileName}`);
-  a.append(node('span','file-type', att.type === 'image' ? '图片' : '文件'), node('span','file-name',fileName), node('span','file-verb','下载'));
+  a.title = `下载 ${fileName}`;
+  const text = node('span', 'file-text');
+  text.append(node('span', 'file-name', fileName), node('span', 'file-sub', att.type === 'image' ? '图片 · 下载原图' : '文件 · 下载原件'));
+  const dl = node('span', 'file-dl');
+  dl.append(svg(ICON.download, 18));
+  a.append(node('span', `file-icon t-${att.type}`, ext(fileName, att.type)), text, dl);
   return a;
 }
-function renderItem(item) {
-  const row = node('li', 'message');
-  const header = node('div', 'message-header');
-  header.append(node('strong', '', item.sender || '飞书'), node('span', `badge ${item.chat}`, label(item.chat)));
+function renderItem(item, prev, q) {
+  const row = node('li', 'msg');
+  row.dataset.message = `${item.chat}:${item.id}`;
+  const cont = prev && prev.chat === item.chat && prev.sender === item.sender && item.ms - prev.ms < 5 * 60e3 && !q;
+  if (cont) row.classList.add('cont');
+  const av = node('span', `av ${item.chat}`, initial(item.sender || '飞书'));
+  av.setAttribute('aria-hidden', 'true');
+  const head = node('div', 'msg-head');
+  head.append(node('strong', '', item.sender || '飞书'));
+  if (scope === 'all') head.append(node('span', `tag ${item.chat}`, label(item.chat)));
   if (item.ms > 0) {
     const date = new Date(item.ms);
     if (!Number.isNaN(date.valueOf())) {
-      const time = node('time', 'stamp', timestamp.format(date));
+      const time = node('time', 'stamp', hm.format(date));
       time.dateTime = date.toISOString();
-      header.append(time);
+      time.title = timestamp.format(date);
+      head.append(time);
     }
   }
-  row.append(header);
+  const body = node('div', 'msg-body');
   const bodyText = typeof item.text === 'string' ? item.text : '';
-  if (bodyText) row.append(node('div','message-text',bodyText));
-  const files = node('div','files');
+  if (bodyText) {
+    const t = node('div', 'msg-text');
+    t.append(richText(bodyText, q));
+    body.append(t);
+  }
+  const files = node('div', 'files');
   for (const attachment of item.attachments) {
-    const link = fileLink(item,attachment);
+    const link = fileLink(item, attachment);
     if (link) files.append(link);
   }
-  if (files.childElementCount) row.append(files);
-  if (!bodyText && !files.childElementCount) row.append(node('div','message-text','此消息没有可显示的正文'));
+  if (files.childElementCount) body.append(files);
+  if (!bodyText && !files.childElementCount) body.append(node('div', 'msg-text muted', '此消息没有可显示的正文'));
+  row.append(av, head, body);
   if (bodyText) {
-    const button = node('button', 'quiet', '复制文字');
+    const actions = node('div', 'msg-actions');
+    const button = node('button');
     button.type = 'button';
+    button.append(svg(ICON.copy, 14), node('span', '', '复制'));
+    button.setAttribute('aria-label', '复制这条消息的文字');
     button.addEventListener('click', () => copy(bodyText));
-    row.append(button);
+    actions.append(button);
+    row.append(actions);
   }
-  row.dataset.message = `${item.chat}:${item.id}`;
   return row;
 }
+function matches(row, q) {
+  if (!q) return true;
+  return [row.text, row.sender, ...row.attachments.map(a => a.name)].some(v => typeof v === 'string' && v.toLowerCase().includes(q));
+}
+function nearBottom() { return feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80; }
 
-function render(preserve = true) {
-  const keys = visibleKeys();
-  const filtered = keys.flatMap(chat => [...chats[chat].rows.values()])
-    .filter(row => !only.checked || row.attachments.length)
-    .sort((a,b) => b.ms - a.ms || a.id.localeCompare(b.id));
-  const previous = [...messages.children];
-  const focus = document.activeElement?.closest?.('.message')?.dataset.message;
-  const focusedTag = document.activeElement?.tagName;
-  const focusedHref = focusedTag === 'A' ? document.activeElement.href : '';
-  const anchor = preserve && feed.scrollTop > 15 && previous.find(el => el.getBoundingClientRect().bottom > feed.getBoundingClientRect().top);
-  const anchorPos = anchor && anchor.getBoundingClientRect().top;
-  const oldPosition = feed.scrollTop;
-  const frag = document.createDocumentFragment();
-  for (const row of filtered) frag.append(renderItem(row));
-  messages.replaceChildren(frag);
-  if (anchor) {
-    const next = [...messages.children].find(el => el.dataset.message === anchor.dataset.message);
-    if (next) feed.scrollTop += next.getBoundingClientRect().top - anchorPos;
-    else feed.scrollTop = oldPosition;
-  } else if (!preserve) feed.scrollTop = 0;
-  if (focus) {
-    const row = [...messages.children].find(el => el.dataset.message === focus);
-    const next = focusedTag === 'A' ? [...(row?.querySelectorAll('a') || [])].find(a => a.href === focusedHref) : row?.querySelector('button');
-    next?.focus({preventScroll:true});
+function viewportAnchor() {
+  const top = feed.getBoundingClientRect().top + feed.clientTop;
+  for (const row of messages.querySelectorAll('.msg')) {
+    const rect = row.getBoundingClientRect();
+    if (rect.bottom > top) return { id: row.dataset.message, offset: rect.top - top };
   }
+  return null;
+}
+function restoreViewport(mode, wasBottom, fromBottom, oldTop, anchor) {
+  if (mode === 'bottom' || (mode === 'keep' && (wasBottom || firstPaint))) {
+    feed.scrollTop = feed.scrollHeight;
+    pendingNew = 0;
+  } else if (mode === 'older') {
+    feed.scrollTop = feed.scrollHeight - fromBottom;
+  } else {
+    const row = anchor ? messages.querySelector(`[data-message="${CSS.escape(anchor.id)}"]`) : null;
+    if (row) {
+      const top = feed.getBoundingClientRect().top + feed.clientTop;
+      feed.scrollTop += row.getBoundingClientRect().top - top - anchor.offset;
+    } else {
+      feed.scrollTop = oldTop;
+    }
+  }
+}
+
+function render({ mode = 'keep', freshIds = null } = {}) {
+  // mode: 'keep' (follow newest if already at bottom), 'bottom' (jump to newest), 'older' (keep distance from bottom)
+  const keys = visibleKeys();
+  const q = query.trim().toLowerCase();
+  const filtered = keys.flatMap(chat => [...chats[chat].rows.values()])
+    .filter(row => (!onlyFiles || row.attachments.length) && matches(row, q))
+    .sort((a, b) => a.ms - b.ms || a.id.localeCompare(b.id));
+  const wasBottom = nearBottom();
+  const fromBottom = feed.scrollHeight - feed.scrollTop;
+  const oldTop = feed.scrollTop;
+  const anchor = mode === 'keep' && !wasBottom && !firstPaint ? viewportAnchor() : null;
+  const focus = document.activeElement?.closest?.('.msg')?.dataset.message;
+  const focusedHref = document.activeElement?.tagName === 'A' ? document.activeElement.href : '';
+  const previousIds = new Set([...messages.querySelectorAll('.msg')].map(el => el.dataset.message));
+
+  const frag = document.createDocumentFragment();
+  let prev = null, lastDay = '';
+  for (const row of filtered) {
+    if (row.ms > 0) {
+      const d = dayKey.format(new Date(row.ms));
+      if (d !== lastDay) {
+        frag.append(node('li', 'day', dayLabel(row.ms)));
+        lastDay = d;
+        prev = null;
+      }
+    }
+    const el = renderItem(row, prev, q);
+    if (freshIds?.has(el.dataset.message) && previousIds.size && !previousIds.has(el.dataset.message)) el.classList.add('fresh');
+    frag.append(el);
+    prev = row;
+  }
+  messages.replaceChildren(frag);
+
+  restoreViewport(mode, wasBottom, fromBottom, oldTop, anchor);
+  if (filtered.length) firstPaint = false;
+
+  if (focus) {
+    const row = messages.querySelector(`[data-message="${CSS.escape(focus)}"]`);
+    const next = focusedHref ? [...(row?.querySelectorAll('a') || [])].find(a => a.href === focusedHref) : row?.querySelector('button');
+    next?.focus({ preventScroll: true });
+  }
+
   const errors = keys.filter(k => chats[k].error).map(k => `${label(k)}：${chats[k].error}`);
   const more = keys.some(k => chats[k].more);
   const queried = keys.every(k => chats[k].loaded);
-  byId('feed-summary').textContent = `${filtered.length} 条${only.checked ? '含附件的' : ''}消息 · 最新在前`;
+  byId('feed-summary').textContent = `${filtered.length} 条${onlyFiles ? '含附件的' : ''}${q ? '匹配' : ''}消息`;
+  byId('skeleton').hidden = !(loading && !queried && !filtered.length);
   const empty = byId('empty');
-  empty.hidden = filtered.length > 0;
-  empty.textContent = loading && !queried ? '正在读取飞书会话…'
-    : errors.length && !queried ? '暂时无法读取完整会话，可点击刷新重试。'
-    : only.checked ? (more ? '已加载的记录里没有附件，可以继续加载历史。' : '没有找到附件。')
-    : '这里还没有消息。';
+  empty.hidden = filtered.length > 0 || !byId('skeleton').hidden;
+  byId('empty-text').textContent = errors.length && !queried ? '暂时无法读取会话，点右上角刷新重试。'
+    : q ? (more ? `已加载的消息里没有“${query.trim()}”，可以加载更早消息。` : `没有找到“${query.trim()}”。`)
+    : onlyFiles ? (more ? '已加载的消息里没有附件，可以加载更早消息。' : '没有找到附件。')
+    : '这里还没有消息，发一条试试。';
   byId('feed-alert').hidden = !errors.length;
   byId('feed-alert').textContent = errors.join('；');
   const older = byId('older');
   older.hidden = !more;
   older.disabled = loading;
+  older.textContent = loadingHistory ? '正在加载…' : '加载更早消息';
   byId('history-note').hidden = Boolean(more || !queried || !filtered.length || errors.length);
+  feed.setAttribute('aria-busy', String(loading));
+  updateJump();
+  updateSidebar();
   updateSyncLabel();
   setSendButton();
+}
+function updateJump() {
+  byId('jump').hidden = nearBottom() || !messages.childElementCount;
+  byId('jump-text').textContent = pendingNew ? `${pendingNew} 条新消息` : '回到最新';
+}
+function markSeen() {
+  if (document.hidden || !nearBottom()) return;
+  for (const k of visibleKeys()) {
+    for (const r of chats[k].rows.values()) if (r.ms > chats[k].seen) chats[k].seen = r.ms;
+  }
+}
+function previewText(row) {
+  const body = (row.text || '').replace(/\s+/g, ' ').trim();
+  const att = row.attachments[0];
+  const content = body || (att ? `[${att.type === 'image' ? '图片' : '文件'}] ${att.name || ''}` : '[消息]');
+  return `${row.sender ? row.sender + '：' : ''}${content}`;
+}
+function updateSidebar() {
+  markSeen();
+  let latestAll = null, unreadAll = 0;
+  for (const k of chatKeys) {
+    const rows = [...chats[k].rows.values()];
+    const latest = rows.reduce((a, b) => (!a || b.ms > a.ms ? b : a), null);
+    document.querySelector(`[data-preview="${k}"]`).textContent = latest ? previewText(latest)
+      : chats[k].error ? '读取失败' : chats[k].loaded ? '暂无消息' : '正在读取…';
+    document.querySelector(`[data-time="${k}"]`).textContent = latest ? shortTime(latest.ms) : '';
+    const unread = chats[k].seen ? rows.filter(r => r.ms > chats[k].seen).length : 0;
+    const badge = document.querySelector(`[data-unread="${k}"]`);
+    badge.hidden = !unread;
+    badge.textContent = unread > 99 ? '99+' : String(unread);
+    unreadAll += unread;
+    if (latest && (!latestAll || latest.ms > latestAll.ms)) latestAll = latest;
+  }
+  document.querySelector('[data-preview="all"]').textContent = latestAll ? `最新来自 ${label(latestAll.chat)}` : '合并时间线';
+  document.querySelector('[data-time="all"]').textContent = latestAll ? shortTime(latestAll.ms) : '';
+  const allBadge = document.querySelector('[data-unread="all"]');
+  allBadge.hidden = !unreadAll || scope === 'all';
+  allBadge.textContent = String(unreadAll);
 }
 function syncTime(value, format) {
   try { return format.format(new Date(value)); }
@@ -286,22 +465,25 @@ function updateSyncLabel() {
   sync.dataset.state = loading ? 'loading' : failures ? 'error' : cache.length ? 'cached' : live.length ? 'ok' : 'loading';
   if (cache.length) {
     const time = Math.min(...cache.map(k => chats[k].cachedAt));
-    sync.textContent = `上次同步 ${syncTime(time,timestamp)}${loading ? ' · 正在更新' : failures ? ' · 更新失败' : ''}`;
-    sync.title = cache.map(k => `${label(k)}：${syncTime(chats[k].cachedAt,timestamp)}（缓存）`).join('；');
+    sync.textContent = `离线快照 ${syncTime(time, timestamp)}${loading ? '，正在更新' : failures ? '，更新失败' : ''}`;
+    sync.title = cache.map(k => `${label(k)}：${syncTime(chats[k].cachedAt, timestamp)}（缓存）`).join('；');
   } else {
     sync.textContent = loading ? (loadingHistory ? '正在加载历史' : '正在同步')
-      : failures ? '会话同步失败' : live.length ? `已同步 ${syncTime(Math.min(...live),clock)}` : '正在同步';
-    sync.title = '';
+      : failures ? '同步失败' : live.length ? `已同步 ${syncTime(Math.min(...live), hm)}` : '正在同步';
+    sync.title = live.length ? `最近同步 ${syncTime(Math.min(...live), clock)}` : '';
   }
+  byId('refresh').classList.toggle('spinning', loading && !loadingHistory);
 }
+
+/* ---------- data ---------- */
 function resultLabel(state, result) {
   const first = result.items.find(item => typeof item?.chatName === 'string' && item.chatName.trim());
   const supplied = typeof result.chatName === 'string' && result.chatName.trim();
   if (first || supplied) state.label = (supplied || first.chatName.trim()).slice(0, 90);
 }
 function rowFrom(chat, item) {
-  return {...item, id: String(item.id), chat, ms: numberTime(item.time),
-    attachments: Array.isArray(item.attachments) ? item.attachments.filter(att => att?.key && ['image','file'].includes(att.type)) : []};
+  return { ...item, id: String(item.id), chat, ms: numberTime(item.time),
+    attachments: Array.isArray(item.attachments) ? item.attachments.filter(att => att?.key && ['image', 'file'].includes(att.type)) : [] };
 }
 function setCursor(state, result, history) {
   const cursor = typeof result.cursor === 'string' ? result.cursor : '';
@@ -310,21 +492,21 @@ function setCursor(state, result, history) {
 }
 async function loadCache(chat) {
   try {
-    const result = await request(`/api/relay/cache?${new URLSearchParams({chat})}`, {signal: AbortSignal.timeout(4500)});
+    const result = await request(`/api/relay/cache?${new URLSearchParams({ chat })}`, { signal: AbortSignal.timeout(4500) });
     const state = chats[chat];
     const cachedAt = numberTime(result.cachedAt);
     if (state.liveAt || !cachedAt || !Array.isArray(result.items)) return;
-    resultLabel(state,result);
+    resultLabel(state, result);
     for (const item of result.items) {
       if (!item?.id) continue;
-      const row = rowFrom(chat,item);
+      const row = rowFrom(chat, item);
       // History retrieved successfully from Feishu should never be overwritten by a late cache.
       if (!state.rows.has(row.id)) {
-        state.rows.set(row.id,row);
+        state.rows.set(row.id, row);
         state.cachedIds.add(row.id);
       }
     }
-    if (!state.history) setCursor(state,result,false);
+    if (!state.history) setCursor(state, result, false);
     state.loaded = true;
     state.cachedAt = cachedAt;
     refreshLabels();
@@ -333,13 +515,14 @@ async function loadCache(chat) {
 }
 async function load(chat, history) {
   const state = chats[chat];
-  const params = new URLSearchParams({chat});
+  const params = new URLSearchParams({ chat });
   if (history && state.cursor) params.set('cursor', state.cursor);
-  const result = await request(`/api/relay/messages?${params}`, {signal: AbortSignal.timeout(25000)});
+  const result = await request(`/api/relay/messages?${params}`, { signal: AbortSignal.timeout(25000) });
   if (!Array.isArray(result.items)) throw new Error('飞书返回了异常的消息列表');
-  resultLabel(state,result);
-  const relayed = result.items.filter(item => item?.id).map(item => rowFrom(chat,item));
+  resultLabel(state, result);
+  const relayed = result.items.filter(item => item?.id).map(item => rowFrom(chat, item));
   const ids = new Set(relayed.map(row => row.id));
+  const added = relayed.filter(row => !state.rows.has(row.id) || state.cachedIds.has(row.id)).map(row => `${chat}:${row.id}`);
   // If an inactive tab missed a whole page, restart the history cursor at the
   // newest page boundary so a subsequent history load can fill the gap.
   const gap = !history && state.liveAt && state.rows.size > 0 && relayed.length > 0
@@ -349,24 +532,27 @@ async function load(chat, history) {
     state.cachedIds.clear();
     const pageFloor = relayed.length ? Math.min(...relayed.map(row => row.ms)) : 0;
     // Refresh is authoritative for the newest window only; keep downloaded history.
-    for (const [id,row] of state.rows) {
+    for (const [id, row] of state.rows) {
       if ((!result.hasMore || (pageFloor > 0 && row.ms > pageFloor)) && !ids.has(id)) state.rows.delete(id);
     }
   }
   for (const row of relayed) {
-    state.rows.set(row.id,row);
+    state.rows.set(row.id, row);
     state.cachedIds.delete(row.id);
   }
   if (history || gap || !state.liveAt || !state.more && !state.cursor && !state.history) {
-    setCursor(state,result,history);
+    setCursor(state, result, history);
     if (history) state.history = true;
   }
+  const firstLive = !state.liveAt;
   if (!history) {
     state.liveAt = Date.now();
     state.cachedAt = 0;
   }
   state.loaded = true;
   state.error = '';
+  if (firstLive && !state.seen) state.seen = relayed.reduce((m, r) => Math.max(m, r.ms), 0);
+  return history || firstLive ? [] : added;
 }
 async function refresh(history = false) {
   if (loading) return;
@@ -377,30 +563,52 @@ async function refresh(history = false) {
   updateSyncLabel();
   byId('refresh').disabled = true;
   byId('older').disabled = true;
+  if (history) byId('older').textContent = '正在加载…';
+  const fresh = new Set();
   await Promise.all(keys.map(async chat => {
-    try { await load(chat,history); }
+    try { for (const id of await load(chat, history)) fresh.add(id); }
     catch (error) { chats[chat].error = error?.message || '暂时无法读取'; }
     refreshLabels();
-    render();
   }));
   loading = false;
   loadingHistory = false;
   byId('refresh').disabled = false;
-  render();
+  const visibleFresh = [...fresh].filter(id => visibleKeys().includes(id.split(':')[0]));
+  if (!history && visibleFresh.length && !nearBottom()) pendingNew += visibleFresh.length;
+  render({ mode: history ? 'older' : 'keep', freshIds: fresh });
 }
 
+/* ---------- scope / filters ---------- */
 function setScope(next) {
   const changed = next !== scope;
   scope = next;
   for (const button of scopeButtons) button.setAttribute('aria-pressed', String(button.dataset.scope === scope));
-  if (scope !== 'all' && (target.value === '' || (!draft.value.trim() && !selected))) target.value = scope;
-  if (changed) render(false);
+  if (scope !== 'all' && ((!draft.value.trim() && !selected) || !currentTarget())) setTarget(scope);
+  refreshLabels();
+  if (changed) { pendingNew = 0; render({ mode: 'bottom' }); }
 }
+let searchTimer;
+searchInput.addEventListener('input', () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => { query = searchInput.value; render({ mode: 'bottom' }); }, 120);
+});
+searchInput.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && searchInput.value) { e.stopPropagation(); searchInput.value = ''; query = ''; render({ mode: 'bottom' }); }
+});
+onlyBtn.addEventListener('click', () => {
+  onlyFiles = !onlyFiles;
+  onlyBtn.setAttribute('aria-pressed', String(onlyFiles));
+  render({ mode: 'bottom' });
+});
 
+/* ---------- composer ---------- */
 function setSendButton() {
   const send = byId('send');
-  send.disabled = sending || !chats[target.value] || (!draft.value.trim() && !selected);
-  send.textContent = sending ? '正在发送…' : target.value ? `发送到 ${label(target.value)}` : '发送';
+  const t = currentTarget();
+  send.disabled = sending || (!draft.value.trim() && !selected);
+  send.dataset.busy = String(sending);
+  byId('send-text').textContent = sending ? '发送中…' : t ? `发送到 ${label(t)}` : '发送';
+  send.setAttribute('aria-label', byId('send-text').textContent);
 }
 function sendStatus(text, state = '') {
   byId('send-status').textContent = text;
@@ -410,99 +618,155 @@ function chooseFile(file, kind) {
   if (!file || sending) return;
   if (!file.size) return sendStatus('不能发送空文件。', 'error');
   const max = kind === 'image' ? 10 : 30;
-  if (file.size > max * 1024 * 1024) return sendStatus(`该类型附件不能超过 ${max} MB。`, 'error');
-  selected = {file,kind};
+  if (file.size > max * 1024 * 1024) return sendStatus(`${kind === 'image' ? '图片' : '文件'}不能超过 ${max} MB。`, 'error');
+  selected = { file, kind };
   attempt = null;
   byId('file-chip').hidden = false;
-  byId('file-info').textContent = `${kind === 'image' ? '图片' : '文件'} · ${file.name} · ${(file.size/1024).toLocaleString('zh-CN',{maximumFractionDigits:1})} KB`;
+  const icon = byId('file-chip-icon');
+  icon.className = `file-chip-icon t-${kind}`;
+  icon.textContent = ext(file.name, kind);
+  byId('file-name').textContent = file.name || (kind === 'image' ? '粘贴的图片' : '附件');
+  byId('file-info').textContent = `${kind === 'image' ? '图片' : '文件'} · ${fmtSize(file.size)}`;
   sendStatus('');
   setSendButton();
+  draft.focus();
 }
 function removeFile() {
   selected = attempt = null;
   byId('file-chip').hidden = true;
-  byId('file-info').textContent = '';
   setSendButton();
 }
 function setComposerBusy(busy) {
   sending = busy;
-  for (const id of ['target','draft','pick-file','pick-image','remove-file']) byId(id).disabled = busy;
+  composer.dataset.busy = String(busy);
+  for (const el of [draft, byId('pick-file'), byId('pick-image'), byId('remove-file'), ...targetInputs]) el.disabled = busy;
   setSendButton();
+}
+function autosize() {
+  draft.style.height = 'auto';
+  draft.style.height = `${Math.min(draft.scrollHeight, 220)}px`;
 }
 
 scopeButtons.forEach(button => button.addEventListener('click', () => setScope(button.dataset.scope)));
-only.addEventListener('change', () => render(false));
 byId('refresh').addEventListener('click', () => refresh());
 byId('older').addEventListener('click', () => refresh(true));
-target.addEventListener('change', () => { attempt = null; setSendButton(); });
-draft.addEventListener('input', () => { attempt = null; setSendButton(); });
-for (const kind of ['file','image']) {
+byId('jump').addEventListener('click', () => { feed.scrollTo({ top: feed.scrollHeight, behavior: 'smooth' }); pendingNew = 0; });
+feed.addEventListener('scroll', () => {
+  if (nearBottom()) { pendingNew = 0; updateSidebar(); }
+  updateJump();
+}, { passive: true });
+targetInputs.forEach(input => input.addEventListener('change', () => { attempt = null; setTarget(input.value); }));
+draft.addEventListener('input', () => { attempt = null; autosize(); setSendButton(); });
+draft.addEventListener('keydown', e => {
+  if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229) return;
+  if (coarse && !(e.ctrlKey || e.metaKey)) return;
+  e.preventDefault();
+  composer.requestSubmit();
+});
+draft.addEventListener('paste', e => {
+  const file = e.clipboardData?.files?.[0];
+  if (!file) return;
+  e.preventDefault();
+  chooseFile(file, file.type.startsWith('image/') ? 'image' : 'file');
+});
+for (const kind of ['file', 'image']) {
   const input = byId(`${kind}-input`);
   byId(`pick-${kind}`).addEventListener('click', () => input.click());
-  input.addEventListener('change', () => { chooseFile(input.files?.[0], kind);input.value = ''; });
+  input.addEventListener('change', () => { chooseFile(input.files?.[0], kind); input.value = ''; });
 }
-byId('remove-file').addEventListener('click', removeFile);
-for (const event of ['dragenter','dragover']) composer.addEventListener(event, e => {
-  if (!Array.from(e.dataTransfer?.types || []).includes('Files')) return;
+byId('remove-file').addEventListener('click', () => { removeFile(); draft.focus(); });
+
+const overlay = byId('drop-overlay');
+let dragDepth = 0;
+const hasFiles = e => Array.from(e.dataTransfer?.types || []).includes('Files');
+main.addEventListener('dragenter', e => {
+  if (!hasFiles(e) || sending) return;
   e.preventDefault();
-  if (!sending) composer.dataset.dragging = 'true';
+  dragDepth++;
+  overlay.hidden = false;
 });
-composer.addEventListener('dragleave', e => {
-  if (!composer.contains(e.relatedTarget)) delete composer.dataset.dragging;
-});
-composer.addEventListener('drop', e => {
-  delete composer.dataset.dragging;
+main.addEventListener('dragover', e => { if (hasFiles(e)) e.preventDefault(); });
+main.addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; overlay.hidden = true; } });
+main.addEventListener('drop', e => {
+  dragDepth = 0;
+  overlay.hidden = true;
   const files = e.dataTransfer?.files;
   if (!files?.length) return;
   e.preventDefault();
   const file = files[0];
-  chooseFile(file,file.type.startsWith('image/')?'image':'file');
+  chooseFile(file, file.type.startsWith('image/') ? 'image' : 'file');
   if (files.length > 1 && selected?.file === file) sendStatus('每次发送一个附件，已添加第一个。');
 });
 
 composer.addEventListener('submit', async e => {
   e.preventDefault();
-  const chat = target.value;
+  const chat = currentTarget();
   const text = draft.value;
-  if (sending || !chats[chat] || (!text.trim() && !selected)) return;
+  if (sending || (!text.trim() && !selected)) return;
+  if (!chats[chat]) {
+    composer.dataset.needTarget = 'true';
+    sendStatus('先选择要发送到哪个会话。', 'error');
+    targetInputs[0]?.focus();
+    return;
+  }
   if (!attempt || attempt.chat !== chat || attempt.text !== text || attempt.selected !== selected) attempt = { chat, text, selected, uuid: crypto.randomUUID() };
   const form = new FormData();
-  form.set('chat',chat);
-  form.set('text',text);
-  form.set('uuid',attempt.uuid);
+  form.set('chat', chat);
+  form.set('text', text);
+  form.set('uuid', attempt.uuid);
   if (selected) {
-    form.set('kind',selected.kind);
-    form.set('file',selected.file);
+    form.set('kind', selected.kind);
+    form.set('file', selected.file);
   }
   setComposerBusy(true);
   sendStatus(`正在发送到 ${label(chat)}…`);
   try {
-    const result = await request('/api/relay/send', {method:'POST',body:form,signal:AbortSignal.timeout(65000)});
+    const result = await request('/api/relay/send', { method: 'POST', body: form, signal: AbortSignal.timeout(65000) });
     if (result.ok !== true) throw new Error('飞书没有确认消息已发出');
     draft.value = '';
+    autosize();
     removeFile();
     attempt = null;
-    sendStatus(`已发送到 ${label(chat)}`,'ok');
-    refresh();
-  } catch(error) {
+    sendStatus(`已发送到 ${label(chat)}`, 'ok');
+    notify(`已发送到 ${label(chat)}`);
+    setTimeout(() => { if (byId('send-status').dataset.state === 'ok') sendStatus(''); }, 4000);
+    await refresh();
+    render({ mode: 'bottom' });
+  } catch (error) {
     if (error.detail?.partial) {
-      sendStatus('文字已发送，附件未确认。请保持内容不变再点发送，已发送的文字不会重复。','error');
+      sendStatus('文字已发出，附件未确认。内容不变再点发送即可，文字不会重复。', 'error');
     } else {
-      sendStatus(`未确认发送完成：${error.message}。保持内容不变重试会沿用同一次发送编号。`,'error');
+      sendStatus(`未确认发送成功：${error.message}。内容不变重试不会重复发送。`, 'error');
     }
   } finally {
     setComposerBusy(false);
+    draft.focus();
   }
 });
 
+/* ---------- keyboard ---------- */
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && statusOpen) {
+    setStatusOpen(false, { focusBack: statusArea.contains(document.activeElement) });
+    return;
+  }
+  const typing = /^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName || '');
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); searchInput.focus(); searchInput.select(); }
+  else if (!typing && e.key === '/') { e.preventDefault(); draft.focus(); }
+});
+
+/* ---------- boot ---------- */
 if (!redirectLegacyAttachment()) {
+  if (coarse) byId('key-hint').hidden = true;
+  let saved = '';
+  try { saved = localStorage.getItem('relay.target') || ''; } catch { /* storage optional */ }
+  if (chats[saved]) setTarget(saved);
   setScope('all');
-  render(false);
+  render({ mode: 'bottom' });
   for (const chat of chatKeys) loadCache(chat);
   refresh();
   checkConnection();
-  const interval = 15000;
-  setInterval(() => { if (!document.hidden) refresh(); },interval);
+  setInterval(() => { if (!document.hidden) refresh(); }, 15000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
   window.addEventListener('hashchange', redirectLegacyAttachment);
 }

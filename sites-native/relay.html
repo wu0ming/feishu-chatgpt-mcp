@@ -2,101 +2,172 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="light dark">
   <title>飞书中转站</title>
   <link rel="stylesheet" href="/relay.css">
   <script type="module" src="/relay.js"></script>
 </head>
 <body>
-  <main class="shell">
-    <header class="mast">
-      <div class="mast-main">
-        <div class="brand" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="25" height="25" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="4"/><path d="M3 13h5l2 3h4l2-3h5M8 8h8"/></svg>
+  <div class="app">
+    <aside class="sidebar" aria-label="会话与状态">
+      <div class="side-head">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7.5A3.5 3.5 0 0 1 7.5 4h9A3.5 3.5 0 0 1 20 7.5v6a3.5 3.5 0 0 1-3.5 3.5H11l-4.5 3v-3h0A2.5 2.5 0 0 1 4 14.5z"/><path d="m9 10.5 2 2 4-4"/></svg>
+          </span>
+          <span class="brand-text"><strong>飞书中转站</strong><small>两个会话，一处收发</small></span>
         </div>
-        <div><h1>飞书中转站</h1><p>在两个会话之间查找消息、取原件和发送内容。</p></div>
-      </div>
-      <div class="mast-tools">
-        <div id="connection-status" class="connection-status">
-          <button id="status-toggle" class="status-toggle" type="button" aria-expanded="false" aria-controls="status-panel" aria-label="展开联通状态">
-            <span id="status-mcp" class="status-pill" data-state="checking">MCP</span>
-            <span id="status-app" class="status-pill" data-state="checking">应用</span>
-            <span id="status-user" class="status-pill" data-state="checking">用户</span>
-            <svg class="status-chevron" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+        <div id="connection-status" class="status">
+          <button id="status-toggle" class="status-btn" type="button" aria-expanded="false" aria-controls="status-panel" aria-label="查看联通状态">
+            <span class="dots" aria-hidden="true">
+              <span id="status-mcp" class="dot" data-state="checking"></span>
+              <span id="status-app" class="dot" data-state="checking"></span>
+              <span id="status-user" class="dot" data-state="checking"></span>
+            </span>
+            <span id="status-summary" class="status-summary">检查中</span>
+            <svg class="chev" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
           </button>
           <section id="status-panel" class="status-panel" aria-labelledby="status-heading" hidden>
-            <div class="status-panel-head">
+            <div class="panel-head">
               <h2 id="status-heading">联通状态</h2>
-              <button type="button" id="status-refresh" class="quiet">重新检查</button>
+              <button type="button" id="status-refresh" class="text-btn">重新检查</button>
             </div>
-            <dl class="status-details" id="status-details">
+            <dl class="status-list">
               <div><dt>运行环境</dt><dd id="status-runtime">检查中</dd></div>
-              <div><dt>MCP 联通</dt><dd id="status-link-detail">检查中</dd></div>
-              <div><dt>应用身份</dt><dd id="status-app-detail">检查中</dd></div>
-              <div><dt>用户身份</dt><dd id="status-user-detail">检查中</dd></div>
+              <div><dt><span class="dot" id="status-mcp-dot" data-state="checking"></span>MCP 联通</dt><dd id="status-link-detail">检查中</dd></div>
+              <div><dt><span class="dot" id="status-app-dot" data-state="checking"></span>应用身份</dt><dd id="status-app-detail">检查中</dd></div>
+              <div><dt><span class="dot" id="status-user-dot" data-state="checking"></span>用户身份</dt><dd id="status-user-detail">检查中</dd></div>
             </dl>
             <p id="status-error" class="status-error" role="status" hidden></p>
-            <p id="status-checked" class="status-checked" role="status"></p>
+            <div class="panel-foot">
+              <p id="status-checked" class="status-checked" role="status"></p>
+              <a class="text-btn" href="/console">管理控制台 →</a>
+            </div>
           </section>
         </div>
-        <a class="muted-link" href="/console">管理控制台</a>
       </div>
-    </header>
 
-    <section class="workspace" aria-labelledby="feed-heading">
-      <div class="toolbar">
-        <div class="scope" role="group" aria-label="显示会话">
-          <button type="button" data-scope="all" aria-pressed="true">全部会话</button>
-          <button type="button" data-scope="hu" aria-pressed="false">助手会话</button>
-          <button type="button" data-scope="self" aria-pressed="false">自聊</button>
-        </div>
-        <div class="filters">
-          <label class="toggle"><input id="attachments-only" type="checkbox"><span>仅附件</span></label>
-          <button id="refresh" class="secondary" type="button" title="刷新最新消息">刷新</button>
-        </div>
-      </div>
-      <div class="feed-meta">
-        <div><h2 id="feed-heading">聊天记录</h2><p id="feed-summary"></p></div>
-        <p id="sync-label" class="sync" data-state="loading">正在同步</p>
-      </div>
-      <p id="feed-alert" class="notice error" hidden role="status"></p>
-      <div id="feed-scroll" class="feed-scroll" tabindex="0" aria-label="聊天记录列表">
-        <div id="empty" class="empty" hidden></div>
-        <ol id="messages" class="messages"></ol>
-        <div class="history"><button id="older" type="button" class="secondary" hidden>加载更早消息</button><p id="history-note" hidden>已显示全部历史</p></div>
-      </div>
-    </section>
+      <nav class="chat-list" role="group" aria-label="选择会话">
+        <button type="button" class="chat-item" data-scope="all" aria-pressed="true">
+          <span class="chat-avatar all" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+          </span>
+          <span class="chat-meta"><span class="chat-name" data-label="all">全部会话</span><span class="chat-preview" data-preview="all">合并时间线</span></span>
+          <span class="chat-side"><span class="chat-time" data-time="all"></span><span class="unread" data-unread="all" hidden></span></span>
+        </button>
+        <button type="button" class="chat-item" data-scope="hu" aria-pressed="false">
+          <span class="chat-avatar hu" aria-hidden="true" data-initial="hu">助</span>
+          <span class="chat-meta"><span class="chat-name" data-label="hu">助手会话</span><span class="chat-preview" data-preview="hu">正在读取…</span></span>
+          <span class="chat-side"><span class="chat-time" data-time="hu"></span><span class="unread" data-unread="hu" hidden></span></span>
+        </button>
+        <button type="button" class="chat-item" data-scope="self" aria-pressed="false">
+          <span class="chat-avatar self" aria-hidden="true" data-initial="self">自</span>
+          <span class="chat-meta"><span class="chat-name" data-label="self">自聊</span><span class="chat-preview" data-preview="self">正在读取…</span></span>
+          <span class="chat-side"><span class="chat-time" data-time="self"></span><span class="unread" data-unread="self" hidden></span></span>
+        </button>
+      </nav>
 
-    <form id="composer" class="composer" aria-labelledby="send-heading">
-      <div class="composer-head">
-        <h2 id="send-heading">发送到飞书</h2>
-        <label class="recipient">发送到
-          <select id="target" required aria-label="发送目标">
-            <option value="">选择会话</option>
-            <option value="hu">助手会话</option>
-            <option value="self">自聊</option>
-          </select>
-        </label>
-      </div>
-      <label class="visually-hidden" for="draft">消息正文</label>
-      <textarea id="draft" rows="2" placeholder="输入文字，或拖入一个附件…" maxlength="20000"></textarea>
-      <input id="file-input" type="file" hidden>
-      <input id="image-input" type="file" accept="image/*" hidden>
-      <div id="file-chip" class="file-chip" hidden>
-        <span id="file-info"></span><button id="remove-file" class="quiet" type="button">移除</button>
-      </div>
-      <div class="composer-actions">
-        <div class="attach-actions">
-          <button id="pick-file" type="button" class="secondary">添加文件</button>
-          <button id="pick-image" type="button" class="secondary">添加图片</button>
+      <p class="side-foot">页面打开时自动刷新 · 北京时间</p>
+    </aside>
+
+    <main id="main" class="main" aria-labelledby="chat-title">
+      <header class="topbar">
+        <div class="title-block">
+          <h1 id="chat-title">全部会话</h1>
+          <p class="subline"><span id="sync-label" class="sync" data-state="loading">正在同步</span><span class="sep" aria-hidden="true">·</span><span id="feed-summary"></span></p>
         </div>
-        <button id="send" type="submit" class="primary" disabled>发送</button>
+        <div class="tools">
+          <label class="search">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>
+            <span class="visually-hidden">搜索已加载的消息</span>
+            <input id="search" type="search" placeholder="搜索消息或文件" autocomplete="off" enterkeyhint="search">
+            <kbd class="kbd" aria-hidden="true">Ctrl K</kbd>
+          </label>
+          <button id="attachments-only" class="chip-toggle" type="button" aria-pressed="false" title="只看带附件的消息">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m20 11.5-7.8 7.8a5 5 0 0 1-7-7L13 4.5a3.3 3.3 0 0 1 4.7 4.7l-7.6 7.6a1.7 1.7 0 0 1-2.4-2.4l7-7"/></svg>
+            <span>仅附件</span>
+          </button>
+          <button id="refresh" class="icon-btn" type="button" title="刷新最新消息" aria-label="刷新最新消息">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <p id="feed-alert" class="alert" hidden role="status"></p>
+
+      <div class="feed-wrap">
+        <div id="feed-scroll" class="feed" tabindex="0" aria-label="聊天记录" aria-live="polite" aria-busy="false">
+          <div class="history">
+            <button id="older" type="button" class="pill-btn" hidden>加载更早消息</button>
+            <p id="history-note" class="history-note" hidden>已经到最早的消息了</p>
+          </div>
+          <div id="skeleton" class="skeleton" aria-hidden="true">
+            <div class="sk-row"><span class="sk-av"></span><span class="sk-lines"><span></span><span></span></span></div>
+            <div class="sk-row"><span class="sk-av"></span><span class="sk-lines"><span></span><span></span></span></div>
+            <div class="sk-row"><span class="sk-av"></span><span class="sk-lines"><span></span><span></span></span></div>
+          </div>
+          <div id="empty" class="empty" hidden>
+            <svg viewBox="0 0 24 24" width="36" height="36" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7.5A3.5 3.5 0 0 1 7.5 4h9A3.5 3.5 0 0 1 20 7.5v6a3.5 3.5 0 0 1-3.5 3.5H11l-4.5 3v-3A2.5 2.5 0 0 1 4 14.5z"/></svg>
+            <p id="empty-text">这里还没有消息。</p>
+          </div>
+          <ol id="messages" class="messages"></ol>
+        </div>
+        <button id="jump" class="jump" type="button" hidden>
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14m-6-6 6 6 6-6"/></svg>
+          <span id="jump-text">回到最新</span>
+        </button>
       </div>
-      <p id="send-status" class="send-status" role="status"></p>
-    </form>
-    <footer>仅在此页面打开时自动刷新 · 时间为北京时间</footer>
-  </main>
+
+      <form id="composer" class="composer" aria-label="发送到飞书" novalidate>
+        <div class="composer-top">
+          <span class="to-label" id="target-label">发送到</span>
+          <div class="targets" role="radiogroup" aria-labelledby="target-label">
+            <label class="target"><input type="radio" name="target" value="hu"><span data-label="hu">助手会话</span></label>
+            <label class="target"><input type="radio" name="target" value="self"><span data-label="self">自聊</span></label>
+          </div>
+        </div>
+        <div id="file-chip" class="file-chip" hidden>
+          <span class="file-chip-icon" id="file-chip-icon" aria-hidden="true"></span>
+          <span class="file-chip-text"><strong id="file-name"></strong><small id="file-info"></small></span>
+          <button id="remove-file" class="icon-btn sm" type="button" aria-label="移除附件">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+          </button>
+        </div>
+        <div class="input-row">
+          <div class="attach">
+            <button id="pick-file" type="button" class="icon-btn" title="添加文件（最大 30 MB）" aria-label="添加文件">
+              <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m20 11.5-7.8 7.8a5 5 0 0 1-7-7L13 4.5a3.3 3.3 0 0 1 4.7 4.7l-7.6 7.6a1.7 1.7 0 0 1-2.4-2.4l7-7"/></svg>
+            </button>
+            <button id="pick-image" type="button" class="icon-btn" title="添加图片（最大 10 MB）" aria-label="添加图片">
+              <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><circle cx="9" cy="10" r="1.6"/><path d="m20.5 16-5-5-9 8.5"/></svg>
+            </button>
+          </div>
+          <label class="visually-hidden" for="draft">消息正文</label>
+          <textarea id="draft" rows="1" placeholder="输入消息，可粘贴或拖入附件" maxlength="20000" enterkeyhint="send"></textarea>
+          <button id="send" type="submit" class="send-btn" disabled aria-label="发送">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h13M13 6l6 6-6 6"/></svg>
+            <span id="send-text">发送</span>
+          </button>
+        </div>
+        <div class="composer-foot">
+          <p id="send-status" class="send-status" role="status"></p>
+          <p class="hint" id="key-hint">Enter 发送 · Shift + Enter 换行</p>
+        </div>
+        <input id="file-input" type="file" hidden>
+        <input id="image-input" type="file" accept="image/*" hidden>
+      </form>
+
+      <div id="drop-overlay" class="drop-overlay" hidden aria-hidden="true">
+        <div class="drop-card">
+          <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4m-4 4 4-4 4 4M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3"/></svg>
+          <p>松开即可添加附件</p>
+          <small>图片 ≤ 10 MB，文件 ≤ 30 MB，每次一个</small>
+        </div>
+      </div>
+    </main>
+  </div>
   <div id="toast" class="toast" role="status" hidden></div>
 </body>
 </html>
