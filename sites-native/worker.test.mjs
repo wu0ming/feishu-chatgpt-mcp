@@ -388,12 +388,38 @@ test('private Site opens the relay at root, retains the old console, and protect
   const old = await worker.fetch(make('/console', 'fixture-viewer'), {});
   assert.equal(old.status, 200);
   assert.match(await old.text(), /\/dashboard.js/);
-  const api = '/api/relay/messages?chat=hu';
-  assert.equal((await worker.fetch(make(api, 'fixture-viewer'), {})).status, 403);
-  assert.equal((await worker.fetch(make(api, 'another-viewer'), { FEISHU_RELAY_OWNER_ID: 'fixture-viewer' })).status, 403);
-  const missingUser = await worker.fetch(make(api, 'fixture-viewer'), {
-    DB: {}, FEISHU_RELAY_OWNER_ID: 'fixture-viewer', TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 5).toString('hex'),
-    FEISHU_APP_ID: 'cli_fixture', FEISHU_APP_SECRET: 'fixture',
-  });
-  assert.equal(missingUser.status, 403);
+  const api = '/api/relay/cache?chat=hu';
+  assert.equal((await worker.fetch(make(api, 'fixture-viewer'), {})).status, 503);
+  const sqlite = new DatabaseSync(':memory:');
+  for (const migration of ['0000_feishu_oauth', '0002_relay_cache']) {
+    sqlite.exec(readFileSync(new URL('../drizzle/'+migration+'.sql', import.meta.url), 'utf8'));
+  }
+  const db = { prepare: sql => ({bind: (...args) => ({
+    first: async (field) => { const result = sqlite.prepare(sql).get(...args); return field ? result?.[field] : result; },
+    run: async () => ({ meta: sqlite.prepare(sql).run(...args) }),
+  }) }) };
+  const owner = 'fixture-viewer';
+  const secret = Buffer.alloc(32, 5).toString('hex');
+  const env = { DB: db, FEISHU_RELAY_OWNER_ID: 'irrelevant-legacy-id', TOKEN_ENCRYPTION_KEY: secret,
+    FEISHU_APP_ID: 'cli_fixture', FEISHU_APP_SECRET: 'fixture', FEISHU_RELAY_USER_OPEN_ID: 'ou_fixture',
+    FEISHU_RELAY_HU_CHAT_ID: 'oc_fixture_hu', FEISHU_RELAY_SELF_CHAT_ID: 'oc_fixture_self' };
+  assert.equal((await worker.fetch(make(api, owner), env)).status, 403);
+  const cipher = encryptedRecords(secret);
+  const writeOwner = async (viewer, subject) => sqlite.prepare('INSERT INTO feishu_oauth(viewer,data) VALUES (?,?)')
+    .run(viewer, await cipher.seal({subject}, 'feishu-oauth:' + viewer));
+  await writeOwner(owner, 'ou_fixture');
+  await writeOwner('other-viewer', 'ou_wrong');
+  const {relayCache} = await import('./relay-cache.mjs');
+  const snapshot = { items: [{id: 'om_example', text: 'fixture private'}], hasMore: true, cursor: 'next' };
+  const cache = relayCache(db, cipher, owner);
+  await cache.put('oc_fixture_hu', 'ou_fixture', snapshot, 200);
+  await cache.put('oc_fixture_hu', 'ou_fixture', {...snapshot, items: []}, 100);
+  assert.doesNotMatch(sqlite.prepare('SELECT data FROM relay_cache').get().data, /fixture private/);
+  assert.equal(await cache.get('oc_fixture_hu', 'ou_wrong'), null);
+  const response = await worker.fetch(make(api, owner), env);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {...snapshot, cachedAt: 200, chatName: '助手会话'});
+  assert.equal((await worker.fetch(make(api, 'other-viewer'), env)).status, 403);
+  assert.equal((await worker.fetch(make('/api/relay/cache?chat=other', owner), env)).status, 404);
+  assert.equal((await (await worker.fetch(make('/api/relay/cache?chat=self', owner), env)).json()).cachedAt, null);
 });

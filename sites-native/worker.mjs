@@ -9,7 +9,8 @@ import { attachmentContent, attachmentRange, attachmentText, streamAttachment, s
 import { largeFileFixture, verifyReads, verifyDocument } from './verify.mjs';
 import { classifyTool, failureOutcome, listActivity, recordActivity } from './activity.mjs';
 import { downloadUrl, fileDisposition, downloadTicketMs, downloadTicketPattern } from '../backend/drive-file.mjs';
-import { relayOwner, relayRoute } from './relay.mjs';
+import { relayConfigured, relayRoute, relaySnapshot, cacheableRelayRead } from './relay.mjs';
+import { relayCache } from './relay-cache.mjs';
 import relayHtml from './relay.html';
 import relayCss from './relay.css';
 import relayJs from './relay.js.txt';
@@ -77,7 +78,23 @@ async function getOperation(args, writes, credentials) {
 async function callTool(name, args, env, viewer, request, rpcId = null) {
   if (name === 'feishu_list_operations') return listOperations(operations, args);
   const { credentials, cipher, ticketContext } = openSession(env, viewer);
-  if (name === 'feishu_connection_status') return connection(credentials);
+  if (name === 'feishu_connection_status') {
+    const state = await connection(credentials);
+    const configured = relayConfigured(env);
+    const boundAccountMatches = configured && await credentials.ownerOpenId().catch(() => null) === env.FEISHU_RELAY_USER_OPEN_ID;
+    let cacheAvailable = false, cachedChats = 0;
+    if (boundAccountMatches) {
+      try {
+        await env.DB.prepare('SELECT 1 FROM relay_cache LIMIT 1').first(); cacheAvailable = true;
+        const cache = relayCache(env.DB, cipher, viewer);
+        const found = await Promise.all([env.FEISHU_RELAY_HU_CHAT_ID, env.FEISHU_RELAY_SELF_CHAT_ID]
+          .map(id => cache.get(id, env.FEISHU_RELAY_USER_OPEN_ID)));
+        cachedChats = found.filter(Boolean).length;
+      }
+      catch { /* Cache migration may not yet be installed. */ }
+    }
+    return { ...state, relay: { configured, boundAccountMatches, cacheAvailable, cachedChats } };
+  }
   const kind = uploadKinds.get(name);
   if (kind) return upload(credentials, kind, () => readChatGPTAttachment(args.file, kind));
   if (!['feishu_read', 'feishu_write'].includes(name)) throw new RequestFailure('Unknown tool');
@@ -86,7 +103,22 @@ async function callTool(name, args, env, viewer, request, rpcId = null) {
     const messages = imageMessages(credentials);
     return args.identity === 'user' ? messages.sendAsUser(userMessagePayload(args)) : messages.send(messageResource(args));
   }
-  if (!operation.download) return invoke(operation, args, grant.token);
+  if (!operation.download) {
+    const startedAt = Date.now();
+    const result = await invoke(operation, args, grant.token);
+    // Reuse an already-authorized latest-page read of either preset conversation.
+    if (name === 'feishu_read' && args.identity === 'user' && operation.name === 'im.messages.list') {
+      const chat = cacheableRelayRead(env, args.query);
+      if (chat) {
+        try {
+          const subject = await credentials.ownerOpenId();
+          if (subject === env.FEISHU_RELAY_USER_OPEN_ID)
+            await relayCache(env.DB, cipher, viewer).put(args.query.container_id, subject, relaySnapshot(env, chat, result.data), startedAt);
+        } catch { /* Cache failure must not block the authorized Feishu read. */ }
+      }
+    }
+    return result;
+  }
   downloadUrl(invocationParts(operation, args).route, args.query);
   if (args.body?.file_name !== undefined && (typeof args.body.file_name !== 'string' || args.body.file_name.length > 180)) {
     throw new RequestFailure('Invalid download filename');
@@ -228,7 +260,7 @@ async function consoleStatus(env, viewer, request, testRead = false) {
   const protocol = (await probe.json()).result?.protocolVersion ?? null;
   const handshake = { outcome: probe.ok && protocol ? 'ok' : 'protocol_error', ms: Date.now() - start, protocol };
   const status = await connection(openSession(env, viewer).credentials);
-  const data = { ...status, connection: handshake, checkedAt: Date.now(), relayAvailable: relayOwner(env, viewer) };
+  const data = { ...status, connection: handshake, checkedAt: Date.now(), relayAvailable: relayConfigured(env) };
   if (!testRead) return data;
 
   const tenant = { outcome: status.tenant.ready ? 'ok' : 'operation_failed', ms: Date.now() - start };
@@ -300,9 +332,7 @@ export default {
     if (pathname === '/healthz' && request.method === 'GET') {
       return json({ runtime: 'chatgpt-sites-worker', mcp: version, d1: Boolean(env.DB),
         configured: Boolean(env.FEISHU_APP_ID && env.FEISHU_APP_SECRET && env.TOKEN_ENCRYPTION_KEY),
-        operations: operations.size, relayHomepage: true, relayConfigured: Boolean(
-          /^ou_[\w-]+$/.test(env.FEISHU_RELAY_USER_OPEN_ID ?? '') && /^oc_[\w-]+$/.test(env.FEISHU_RELAY_HU_CHAT_ID ?? '') &&
-          /^oc_[\w-]+$/.test(env.FEISHU_RELAY_SELF_CHAT_ID ?? '')) });
+        operations: operations.size, relayHomepage: true, relayConfigured: relayConfigured(env) });
     }
     if (!viewer) return json({ message: 'Sign in as the Site owner' }, 401);
     if (pathname === '/backend-status' && request.method === 'GET') {
@@ -310,7 +340,7 @@ export default {
     }
     if (request.method === 'GET' && assets.has(pathname)) {
       const [body, type] = assets.get(pathname);
-      const page = pathname === '/console' && relayOwner(env, viewer)
+      const page = pathname === '/console' && relayConfigured(env)
         ? body.replace('id="relay-link" href="/relay" hidden', 'id="relay-link" href="/relay"')
           .replace('href="/relay" hidden>打开中转站', 'href="/relay">打开中转站') : body;
       return new Response(page, { headers: { ...privateHeaders, 'Content-Type': type + '; charset=utf-8',
@@ -318,10 +348,11 @@ export default {
     }
     try {
       if (pathname.startsWith('/api/relay/')) {
-        if (!relayOwner(env, viewer)) throw new RequestFailure('中转站仅限站点所有者', 403);
-        const { credentials } = openSession(env, viewer);
+        if (!relayConfigured(env)) throw new RequestFailure('中转站尚未配置目标会话或飞书账号', 503);
+        const { credentials, cipher } = openSession(env, viewer);
         return await relayRoute(request, env, viewer, {
           json, privateHeaders, linkedUser: () => credentials.ownerOpenId(),
+          cache: relayCache(env.DB, cipher, viewer),
           read: async (args) => {
             const { operation, grant } = await getOperation(args, false, credentials);
             return invoke(operation, args, grant.token);

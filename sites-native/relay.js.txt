@@ -7,12 +7,12 @@ const feed = byId('feed-scroll');
 const messages = byId('messages');
 const scopeButtons = [...document.querySelectorAll('[data-scope]')];
 const chats = {
-  hu: { label: '助手会话', rows: new Map(), cursor: '', more: false, loaded: false, error: '' },
-  self: { label: '自聊', rows: new Map(), cursor: '', more: false, loaded: false, error: '' }
+  hu: { label: '助手会话', rows: new Map(), cursor: '', more: false, loaded: false, error: '', cachedIds: new Set() },
+  self: { label: '自聊', rows: new Map(), cursor: '', more: false, loaded: false, error: '', cachedIds: new Set() }
 };
 const chatKeys = Object.keys(chats);
 let scope = 'all', loading = false, sending = false, selected = null;
-let attempt = null, toastTimer;
+let attempt = null, toastTimer, loadingHistory = false;
 const timestamp = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'short' });
 const clock = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', second: '2-digit' });
 const visibleKeys = () => scope === 'all' ? chatKeys : [scope];
@@ -270,7 +270,66 @@ function render(preserve = true) {
   older.hidden = !more;
   older.disabled = loading;
   byId('history-note').hidden = Boolean(more || !queried || !filtered.length || errors.length);
+  updateSyncLabel();
   setSendButton();
+}
+function syncTime(value, format) {
+  try { return format.format(new Date(value)); }
+  catch { return '时间未知'; }
+}
+function updateSyncLabel() {
+  const keys = visibleKeys();
+  const cache = keys.filter(k => !chats[k].liveAt && chats[k].cachedAt);
+  const failures = keys.some(k => chats[k].error);
+  const live = keys.map(k => chats[k].liveAt).filter(Boolean);
+  const sync = byId('sync-label');
+  sync.dataset.state = loading ? 'loading' : failures ? 'error' : cache.length ? 'cached' : live.length ? 'ok' : 'loading';
+  if (cache.length) {
+    const time = Math.min(...cache.map(k => chats[k].cachedAt));
+    sync.textContent = `上次同步 ${syncTime(time,timestamp)}${loading ? ' · 正在更新' : failures ? ' · 更新失败' : ''}`;
+    sync.title = cache.map(k => `${label(k)}：${syncTime(chats[k].cachedAt,timestamp)}（缓存）`).join('；');
+  } else {
+    sync.textContent = loading ? (loadingHistory ? '正在加载历史' : '正在同步')
+      : failures ? '会话同步失败' : live.length ? `已同步 ${syncTime(Math.min(...live),clock)}` : '正在同步';
+    sync.title = '';
+  }
+}
+function resultLabel(state, result) {
+  const first = result.items.find(item => typeof item?.chatName === 'string' && item.chatName.trim());
+  const supplied = typeof result.chatName === 'string' && result.chatName.trim();
+  if (first || supplied) state.label = (supplied || first.chatName.trim()).slice(0, 90);
+}
+function rowFrom(chat, item) {
+  return {...item, id: String(item.id), chat, ms: numberTime(item.time),
+    attachments: Array.isArray(item.attachments) ? item.attachments.filter(att => att?.key && ['image','file'].includes(att.type)) : []};
+}
+function setCursor(state, result, history) {
+  const cursor = typeof result.cursor === 'string' ? result.cursor : '';
+  state.more = Boolean(result.hasMore && cursor && (!history || cursor !== state.cursor));
+  state.cursor = state.more ? cursor : '';
+}
+async function loadCache(chat) {
+  try {
+    const result = await request(`/api/relay/cache?${new URLSearchParams({chat})}`, {signal: AbortSignal.timeout(4500)});
+    const state = chats[chat];
+    const cachedAt = numberTime(result.cachedAt);
+    if (state.liveAt || !cachedAt || !Array.isArray(result.items)) return;
+    resultLabel(state,result);
+    for (const item of result.items) {
+      if (!item?.id) continue;
+      const row = rowFrom(chat,item);
+      // History retrieved successfully from Feishu should never be overwritten by a late cache.
+      if (!state.rows.has(row.id)) {
+        state.rows.set(row.id,row);
+        state.cachedIds.add(row.id);
+      }
+    }
+    if (!state.history) setCursor(state,result,false);
+    state.loaded = true;
+    state.cachedAt = cachedAt;
+    refreshLabels();
+    render();
+  } catch { /* A cache miss or unavailable cache must not delay or block the live read. */ }
 }
 async function load(chat, history) {
   const state = chats[chat];
@@ -278,23 +337,33 @@ async function load(chat, history) {
   if (history && state.cursor) params.set('cursor', state.cursor);
   const result = await request(`/api/relay/messages?${params}`, {signal: AbortSignal.timeout(25000)});
   if (!Array.isArray(result.items)) throw new Error('飞书返回了异常的消息列表');
-  const first = result.items.find(item => typeof item?.chatName === 'string' && item.chatName.trim());
-  const supplied = typeof result.chatName === 'string' && result.chatName.trim();
-  if (first || supplied) state.label = (supplied || first.chatName.trim()).slice(0, 90);
+  resultLabel(state,result);
+  const relayed = result.items.filter(item => item?.id).map(item => rowFrom(chat,item));
+  const ids = new Set(relayed.map(row => row.id));
   // If an inactive tab missed a whole page, restart the history cursor at the
   // newest page boundary so a subsequent history load can fill the gap.
-  const gap = !history && state.loaded && state.rows.size > 0 && result.items.length > 0
-    && !result.items.some(item => state.rows.has(String(item?.id)));
-  for (const item of result.items) {
-    if (!item?.id) continue;
-    const row = {...item, id: String(item.id), chat, ms: numberTime(item.time), attachments: Array.isArray(item.attachments) ? item.attachments.filter(att => att?.key && ['image','file'].includes(att.type)) : []};
-    state.rows.set(row.id,row);
+  const gap = !history && state.liveAt && state.rows.size > 0 && relayed.length > 0
+    && !relayed.some(row => state.rows.has(row.id));
+  if (!history) {
+    for (const id of state.cachedIds) state.rows.delete(id);
+    state.cachedIds.clear();
+    const pageFloor = relayed.length ? Math.min(...relayed.map(row => row.ms)) : 0;
+    // Refresh is authoritative for the newest window only; keep downloaded history.
+    for (const [id,row] of state.rows) {
+      if ((!result.hasMore || (pageFloor > 0 && row.ms > pageFloor)) && !ids.has(id)) state.rows.delete(id);
+    }
   }
-  if (history || gap || !state.loaded || !state.more && !state.cursor && !state.history) {
-    const cursor = typeof result.cursor === 'string' ? result.cursor : '';
-    state.more = Boolean(result.hasMore && cursor && (!history || cursor !== state.cursor));
-    state.cursor = state.more ? cursor : '';
+  for (const row of relayed) {
+    state.rows.set(row.id,row);
+    state.cachedIds.delete(row.id);
+  }
+  if (history || gap || !state.liveAt || !state.more && !state.cursor && !state.history) {
+    setCursor(state,result,history);
     if (history) state.history = true;
+  }
+  if (!history) {
+    state.liveAt = Date.now();
+    state.cachedAt = 0;
   }
   state.loaded = true;
   state.error = '';
@@ -304,21 +373,19 @@ async function refresh(history = false) {
   const keys = history ? visibleKeys().filter(chat => chats[chat].more) : chatKeys;
   if (!keys.length) return;
   loading = true;
-  const sync = byId('sync-label');
-  sync.textContent = history ? '正在加载历史' : '正在同步';
-  sync.dataset.state = 'loading';
+  loadingHistory = history;
+  updateSyncLabel();
   byId('refresh').disabled = true;
   byId('older').disabled = true;
-  const results = await Promise.allSettled(keys.map(chat => load(chat, history)));
-  results.forEach((result,i) => {
-    if (result.status === 'rejected') chats[keys[i]].error = result.reason?.message || '暂时无法读取';
-  });
+  await Promise.all(keys.map(async chat => {
+    try { await load(chat,history); }
+    catch (error) { chats[chat].error = error?.message || '暂时无法读取'; }
+    refreshLabels();
+    render();
+  }));
   loading = false;
+  loadingHistory = false;
   byId('refresh').disabled = false;
-  const failed = chatKeys.some(k => chats[k].error);
-  sync.textContent = failed ? '部分会话同步失败' : `已同步 ${clock.format(new Date())}`;
-  sync.dataset.state = failed ? 'error' : 'ok';
-  refreshLabels();
   render();
 }
 
@@ -431,6 +498,7 @@ composer.addEventListener('submit', async e => {
 if (!redirectLegacyAttachment()) {
   setScope('all');
   render(false);
+  for (const chat of chatKeys) loadCache(chat);
   refresh();
   checkConnection();
   const interval = 15000;

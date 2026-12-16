@@ -6,9 +6,9 @@ import { fileLimit } from '../backend/image-messages.mjs';
 function chatName(env, chat) {
   return (chat === 'hu' ? env.FEISHU_RELAY_HU_LABEL : env.FEISHU_RELAY_SELF_LABEL) || (chat === 'hu' ? '助手会话' : '自聊');
 }
-export function relayOwner(env, viewer) {
-  return Boolean(viewer && env.FEISHU_RELAY_USER_OPEN_ID &&
-    (!env.FEISHU_RELAY_OWNER_ID || viewer === env.FEISHU_RELAY_OWNER_ID));
+export function relayConfigured(env) {
+  return /^ou_[\w-]{1,128}$/.test(env.FEISHU_RELAY_USER_OPEN_ID ?? '') &&
+    [env.FEISHU_RELAY_HU_CHAT_ID, env.FEISHU_RELAY_SELF_CHAT_ID].every(id => /^oc_[\w-]{1,128}$/.test(id ?? ''));
 }
 function destination(env, chat) {
   const id = chat === 'hu' ? env.FEISHU_RELAY_HU_CHAT_ID : chat === 'self' ? env.FEISHU_RELAY_SELF_CHAT_ID : null;
@@ -42,19 +42,40 @@ function normalized(message, chat, label, attachments) {
       messageId: a.message_id, key: a.file_key, type: a.type, name: a.file_name || (a.type === 'image' ? '图片' : '附件'),
     })) };
 }
+export function relaySnapshot(env, chat, data) {
+  const id = destination(env, chat), label = chatName(env, chat);
+  const items = (data?.items ?? []).filter(row => row?.chat_id === id && !row.deleted);
+  return { chatName: label, items: items.map(row => normalized(row, chat, label, chatAttachments([row]))),
+    hasMore: Boolean(data?.has_more && data?.page_token), cursor: data?.page_token ?? null };
+}
+export function cacheableRelayRead(env, query) {
+  if (!relayConfigured(env) || query?.container_id_type !== 'chat' || Number(query.page_size) !== 30 ||
+      query.sort_type !== 'ByCreateTimeDesc' || query.page_token || query.start_time || query.end_time) return null;
+  return query.container_id === env.FEISHU_RELAY_HU_CHAT_ID ? 'hu' :
+    query.container_id === env.FEISHU_RELAY_SELF_CHAT_ID ? 'self' : null;
+}
 const readArgs = (operation, fields) => ({ identity: 'user', operation, ...fields });
 const validUuid = /^[A-Za-z0-9_-]{1,45}$/;
-export async function relayRoute(request, env, viewer, { read, download, upload, send, verifySend, linkedUser, json, privateHeaders }) {
-  if (!relayOwner(env, viewer)) throw new RequestFailure('中转站仅限站点所有者', 403);
+export async function relayRoute(request, env, viewer, { read, download, upload, send, verifySend, linkedUser, json, privateHeaders, cache }) {
+  if (!viewer) throw new RequestFailure('请登录私有站点', 401);
+  if (!relayConfigured(env)) throw new RequestFailure('中转站尚未配置目标会话或飞书账号', 503);
   const url = new URL(request.url);
   const fetchSite = request.headers.get('sec-fetch-site');
   const origin = request.headers.get('origin');
   if (fetchSite === 'cross-site' || (origin && origin !== url.origin)) throw new RequestFailure('请求来源不匹配', 403);
-  if (!env.FEISHU_RELAY_USER_OPEN_ID || await linkedUser() !== env.FEISHU_RELAY_USER_OPEN_ID) {
+  const subject = await linkedUser();
+  if (!subject) throw new RequestFailure('请先在控制台完成飞书用户授权', 403);
+  if (subject !== env.FEISHU_RELAY_USER_OPEN_ID) {
     throw new RequestFailure('飞书账号与中转站不匹配', 403);
   }
   const chat = url.searchParams.get('chat');
+  if (request.method === 'GET' && url.pathname === '/api/relay/cache') {
+    const id = destination(env, chat);
+    const cached = await cache?.get(id, subject);
+    return json({ items: [], hasMore: false, cursor: null, cachedAt: null, ...cached, chatName: chatName(env, chat) });
+  }
   if (request.method === 'GET' && url.pathname === '/api/relay/messages') {
+    const startedAt = Date.now();
     const id = destination(env, chat);
     const cursor = url.searchParams.get('cursor');
     if (cursor && (cursor.length > 2048 || /[\x00-\x1f]/.test(cursor))) throw new RequestFailure('无效页码');
@@ -62,10 +83,9 @@ export async function relayRoute(request, env, viewer, { read, download, upload,
       container_id_type: 'chat', container_id: id, sort_type: 'ByCreateTimeDesc', with_sender_name: true,
       page_size: 30, ...(cursor ? { page_token: cursor } : {}),
     } }));
-    const items = (data?.items ?? []).filter(row => row?.chat_id === id && !row.deleted);
-    const label = chatName(env, chat);
-    return json({ chatName: label, items: items.map(row => normalized(row, chat, label, chatAttachments([row]))),
-      hasMore: Boolean(data?.has_more && data?.page_token), cursor: data?.page_token ?? null });
+    const snapshot = relaySnapshot(env, chat, data);
+    if (!cursor && cache) await cache.put(id, subject, snapshot, startedAt).catch(() => {});
+    return json(snapshot);
   }
   if (request.method === 'GET' && url.pathname === '/api/relay/download') {
     const id = destination(env, chat);

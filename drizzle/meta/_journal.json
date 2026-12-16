@@ -2,7 +2,26 @@
   "version": "7",
   "dialect": "sqlite",
   "entries": [
-    { "idx": 0, "version": "6", "when": 1796803200000, "tag": "0000_feishu_oauth", "breakpoints": false },
-    { "idx": 1, "version": "6", "when": 1796846400000, "tag": "0001_site_activity", "breakpoints": true }
+    {
+      "idx": 0,
+      "version": "6",
+      "when": 1796803200000,
+      "tag": "0000_feishu_oauth",
+      "breakpoints": false
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1796846400000,
+      "tag": "0001_site_activity",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1797408000000,
+      "tag": "0002_relay_cache",
+      "breakpoints": false
+    }
   ]
 }
