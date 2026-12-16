@@ -31,7 +31,7 @@ export class ImageMessageError extends Error {
   }
 }
 
-async function readBytes(body, length, limit, stage = 'receive_bytes') {
+export async function readBytes(body, length, limit, stage = 'receive_bytes') {
   const overLimit = () => new ImageMessageError(413, `Attachment exceeds the ${limit / 1_000_000} MB limit`, stage);
   if (Number(length) > limit) {
     if (typeof body.cancel === 'function') await body.cancel().catch(() => {});
@@ -61,7 +61,7 @@ async function readBytes(body, length, limit, stage = 'receive_bytes') {
   return bytes;
 }
 
-function identifyImage(bytes) {
+export function identifyImage(bytes) {
   const size = bytes.length;
   const header = decoder.decode(bytes.subarray(0, 12));
   if (size > 24 && [0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10].every((byte, index) => bytes[index] === byte)

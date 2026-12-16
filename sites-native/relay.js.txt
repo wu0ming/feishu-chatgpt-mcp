@@ -1,0 +1,328 @@
+const byId = id => document.getElementById(id);
+const composer = byId('composer');
+const target = byId('target');
+const draft = byId('draft');
+const only = byId('attachments-only');
+const feed = byId('feed-scroll');
+const messages = byId('messages');
+const scopeButtons = [...document.querySelectorAll('[data-scope]')];
+const chats = {
+  hu: { label: '助手会话', rows: new Map(), cursor: '', more: false, loaded: false, error: '' },
+  self: { label: '自聊', rows: new Map(), cursor: '', more: false, loaded: false, error: '' }
+};
+const chatKeys = Object.keys(chats);
+let scope = 'all', loading = false, sending = false, selected = null;
+let attempt = null, toastTimer;
+const timestamp = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'short' });
+const clock = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+const visibleKeys = () => scope === 'all' ? chatKeys : [scope];
+
+function node(tag, className, text) {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  if (text != null) el.textContent = text;
+  return el;
+}
+
+async function request(url, init = {}) {
+  const res = await fetch(url, { credentials: 'same-origin', cache: 'no-store', ...init });
+  const json = await res.json().catch(() => null);
+  if (!res.ok || !json || json.ok === false) {
+    const hint = [json?.message, json?.error?.message, json?.error].find(value => typeof value === 'string' && value);
+    const cause = new Error(hint ? hint.slice(0, 260) : `请求失败（${res.status}）`);
+    cause.detail = json;
+    throw cause;
+  }
+  return json;
+}
+function notify(text) {
+  const toast = byId('toast');
+  toast.textContent = text;
+  toast.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { toast.hidden = true; }, 2600);
+}
+async function copy(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    notify('已复制消息');
+  } catch {
+    const el = node('textarea', 'visually-hidden');
+    el.value = text;
+    el.readOnly = true;
+    document.body.append(el);
+    const focus = document.activeElement;
+    el.select();
+    let success = false;
+    try { success = document.execCommand('copy'); } catch { /* Manual selection remains available. */ }
+    el.remove();
+    focus?.focus();
+    notify(success ? '已复制消息' : '无法访问剪贴板，请选中文字后复制');
+  }
+}
+function label(chat) { return chats[chat]?.label || '会话'; }
+function refreshLabels() {
+  for (const button of scopeButtons) {
+    const chat = button.dataset.scope;
+    if (chats[chat]) button.textContent = label(chat);
+  }
+  for (const option of target.options) {
+    if (chats[option.value]) option.textContent = label(option.value);
+  }
+}
+function numberTime(value) {
+  if (typeof value === 'number' || (typeof value === 'string' && /^\d+$/.test(value))) {
+    const n = Number(value);
+    return n > 1e11 ? n : n * 1000;
+  }
+  return Date.parse(value) || 0;
+}
+function fileLink(item, att) {
+  if (!att?.key || !['image', 'file'].includes(att.type)) return null;
+  const fileName = att.name || (att.type === 'image' ? '图片' : '附件');
+  const href = new URL('/api/relay/download', location.origin);
+  for (const [key, val] of Object.entries({chat:item.chat, messageId:att.messageId || item.id, key:att.key, type:att.type, name:att.name || ''})) href.searchParams.set(key, val);
+  const a = node('a', 'file');
+  a.href = href.href;
+  a.setAttribute('download', att.name || '');
+  a.setAttribute('aria-label', `下载 ${fileName}`);
+  a.append(node('span','file-type', att.type === 'image' ? '图片' : '文件'), node('span','file-name',fileName), node('span','file-verb','下载'));
+  return a;
+}
+function renderItem(item) {
+  const row = node('li', 'message');
+  const header = node('div', 'message-header');
+  header.append(node('strong', '', item.sender || '飞书'), node('span', `badge ${item.chat}`, label(item.chat)));
+  if (item.ms > 0) {
+    const date = new Date(item.ms);
+    if (!Number.isNaN(date.valueOf())) {
+      const time = node('time', 'stamp', timestamp.format(date));
+      time.dateTime = date.toISOString();
+      header.append(time);
+    }
+  }
+  row.append(header);
+  const bodyText = typeof item.text === 'string' ? item.text : '';
+  if (bodyText) row.append(node('div','message-text',bodyText));
+  const files = node('div','files');
+  for (const attachment of item.attachments) {
+    const link = fileLink(item,attachment);
+    if (link) files.append(link);
+  }
+  if (files.childElementCount) row.append(files);
+  if (!bodyText && !files.childElementCount) row.append(node('div','message-text','此消息没有可显示的正文'));
+  if (bodyText) {
+    const button = node('button', 'quiet', '复制文字');
+    button.type = 'button';
+    button.addEventListener('click', () => copy(bodyText));
+    row.append(button);
+  }
+  row.dataset.message = `${item.chat}:${item.id}`;
+  return row;
+}
+
+function render(preserve = true) {
+  const keys = visibleKeys();
+  const filtered = keys.flatMap(chat => [...chats[chat].rows.values()])
+    .filter(row => !only.checked || row.attachments.length)
+    .sort((a,b) => b.ms - a.ms || a.id.localeCompare(b.id));
+  const previous = [...messages.children];
+  const focus = document.activeElement?.closest?.('.message')?.dataset.message;
+  const focusedTag = document.activeElement?.tagName;
+  const focusedHref = focusedTag === 'A' ? document.activeElement.href : '';
+  const anchor = preserve && feed.scrollTop > 15 && previous.find(el => el.getBoundingClientRect().bottom > feed.getBoundingClientRect().top);
+  const anchorPos = anchor && anchor.getBoundingClientRect().top;
+  const oldPosition = feed.scrollTop;
+  const frag = document.createDocumentFragment();
+  for (const row of filtered) frag.append(renderItem(row));
+  messages.replaceChildren(frag);
+  if (anchor) {
+    const next = [...messages.children].find(el => el.dataset.message === anchor.dataset.message);
+    if (next) feed.scrollTop += next.getBoundingClientRect().top - anchorPos;
+    else feed.scrollTop = oldPosition;
+  } else if (!preserve) feed.scrollTop = 0;
+  if (focus) {
+    const row = [...messages.children].find(el => el.dataset.message === focus);
+    const next = focusedTag === 'A' ? [...(row?.querySelectorAll('a') || [])].find(a => a.href === focusedHref) : row?.querySelector('button');
+    next?.focus({preventScroll:true});
+  }
+  const errors = keys.filter(k => chats[k].error).map(k => `${label(k)}：${chats[k].error}`);
+  const more = keys.some(k => chats[k].more);
+  const queried = keys.every(k => chats[k].loaded);
+  byId('feed-summary').textContent = `${filtered.length} 条${only.checked ? '含附件的' : ''}消息 · 最新在前`;
+  const empty = byId('empty');
+  empty.hidden = filtered.length > 0;
+  empty.textContent = loading && !queried ? '正在读取飞书会话…'
+    : errors.length && !queried ? '暂时无法读取完整会话，可点击刷新重试。'
+    : only.checked ? (more ? '已加载的记录里没有附件，可以继续加载历史。' : '没有找到附件。')
+    : '这里还没有消息。';
+  byId('feed-alert').hidden = !errors.length;
+  byId('feed-alert').textContent = errors.join('；');
+  const older = byId('older');
+  older.hidden = !more;
+  older.disabled = loading;
+  byId('history-note').hidden = Boolean(more || !queried || !filtered.length || errors.length);
+  setSendButton();
+}
+async function load(chat, history) {
+  const state = chats[chat];
+  const params = new URLSearchParams({chat});
+  if (history && state.cursor) params.set('cursor', state.cursor);
+  const result = await request(`/api/relay/messages?${params}`, {signal: AbortSignal.timeout(25000)});
+  if (!Array.isArray(result.items)) throw new Error('飞书返回了异常的消息列表');
+  const first = result.items.find(item => typeof item?.chatName === 'string' && item.chatName.trim());
+  const supplied = typeof result.chatName === 'string' && result.chatName.trim();
+  if (first || supplied) state.label = (supplied || first.chatName.trim()).slice(0, 90);
+  // If an inactive tab missed a whole page, restart the history cursor at the
+  // newest page boundary so a subsequent history load can fill the gap.
+  const gap = !history && state.loaded && state.rows.size > 0 && result.items.length > 0
+    && !result.items.some(item => state.rows.has(String(item?.id)));
+  for (const item of result.items) {
+    if (!item?.id) continue;
+    const row = {...item, id: String(item.id), chat, ms: numberTime(item.time), attachments: Array.isArray(item.attachments) ? item.attachments.filter(att => att?.key && ['image','file'].includes(att.type)) : []};
+    state.rows.set(row.id,row);
+  }
+  if (history || gap || !state.loaded || !state.more && !state.cursor && !state.history) {
+    const cursor = typeof result.cursor === 'string' ? result.cursor : '';
+    state.more = Boolean(result.hasMore && cursor && (!history || cursor !== state.cursor));
+    state.cursor = state.more ? cursor : '';
+    if (history) state.history = true;
+  }
+  state.loaded = true;
+  state.error = '';
+}
+async function refresh(history = false) {
+  if (loading) return;
+  const keys = history ? visibleKeys().filter(chat => chats[chat].more) : chatKeys;
+  if (!keys.length) return;
+  loading = true;
+  const sync = byId('sync-label');
+  sync.textContent = history ? '正在加载历史' : '正在同步';
+  sync.dataset.state = 'loading';
+  byId('refresh').disabled = true;
+  byId('older').disabled = true;
+  const results = await Promise.allSettled(keys.map(chat => load(chat, history)));
+  results.forEach((result,i) => {
+    if (result.status === 'rejected') chats[keys[i]].error = result.reason?.message || '暂时无法读取';
+  });
+  loading = false;
+  byId('refresh').disabled = false;
+  const failed = chatKeys.some(k => chats[k].error);
+  sync.textContent = failed ? '部分会话同步失败' : `已同步 ${clock.format(new Date())}`;
+  sync.dataset.state = failed ? 'error' : 'ok';
+  refreshLabels();
+  render();
+}
+
+function setScope(next) {
+  const changed = next !== scope;
+  scope = next;
+  for (const button of scopeButtons) button.setAttribute('aria-pressed', String(button.dataset.scope === scope));
+  if (scope !== 'all' && (target.value === '' || (!draft.value.trim() && !selected))) target.value = scope;
+  if (changed) render(false);
+}
+
+function setSendButton() {
+  const send = byId('send');
+  send.disabled = sending || !chats[target.value] || (!draft.value.trim() && !selected);
+  send.textContent = sending ? '正在发送…' : target.value ? `发送到 ${label(target.value)}` : '发送';
+}
+function sendStatus(text, state = '') {
+  byId('send-status').textContent = text;
+  byId('send-status').dataset.state = state;
+}
+function chooseFile(file, kind) {
+  if (!file || sending) return;
+  if (!file.size) return sendStatus('不能发送空文件。', 'error');
+  const max = kind === 'image' ? 10 : 30;
+  if (file.size > max * 1024 * 1024) return sendStatus(`该类型附件不能超过 ${max} MB。`, 'error');
+  selected = {file,kind};
+  attempt = null;
+  byId('file-chip').hidden = false;
+  byId('file-info').textContent = `${kind === 'image' ? '图片' : '文件'} · ${file.name} · ${(file.size/1024).toLocaleString('zh-CN',{maximumFractionDigits:1})} KB`;
+  sendStatus('');
+  setSendButton();
+}
+function removeFile() {
+  selected = attempt = null;
+  byId('file-chip').hidden = true;
+  byId('file-info').textContent = '';
+  setSendButton();
+}
+function setComposerBusy(busy) {
+  sending = busy;
+  for (const id of ['target','draft','pick-file','pick-image','remove-file']) byId(id).disabled = busy;
+  setSendButton();
+}
+
+scopeButtons.forEach(button => button.addEventListener('click', () => setScope(button.dataset.scope)));
+only.addEventListener('change', () => render(false));
+byId('refresh').addEventListener('click', () => refresh());
+byId('older').addEventListener('click', () => refresh(true));
+target.addEventListener('change', () => { attempt = null; setSendButton(); });
+draft.addEventListener('input', () => { attempt = null; setSendButton(); });
+for (const kind of ['file','image']) {
+  const input = byId(`${kind}-input`);
+  byId(`pick-${kind}`).addEventListener('click', () => input.click());
+  input.addEventListener('change', () => { chooseFile(input.files?.[0], kind);input.value = ''; });
+}
+byId('remove-file').addEventListener('click', removeFile);
+for (const event of ['dragenter','dragover']) composer.addEventListener(event, e => {
+  if (!Array.from(e.dataTransfer?.types || []).includes('Files')) return;
+  e.preventDefault();
+  if (!sending) composer.dataset.dragging = 'true';
+});
+composer.addEventListener('dragleave', e => {
+  if (!composer.contains(e.relatedTarget)) delete composer.dataset.dragging;
+});
+composer.addEventListener('drop', e => {
+  delete composer.dataset.dragging;
+  const files = e.dataTransfer?.files;
+  if (!files?.length) return;
+  e.preventDefault();
+  const file = files[0];
+  chooseFile(file,file.type.startsWith('image/')?'image':'file');
+  if (files.length > 1 && selected?.file === file) sendStatus('每次发送一个附件，已添加第一个。');
+});
+
+composer.addEventListener('submit', async e => {
+  e.preventDefault();
+  const chat = target.value;
+  const text = draft.value;
+  if (sending || !chats[chat] || (!text.trim() && !selected)) return;
+  if (!attempt || attempt.chat !== chat || attempt.text !== text || attempt.selected !== selected) attempt = { chat, text, selected, uuid: crypto.randomUUID() };
+  const form = new FormData();
+  form.set('chat',chat);
+  form.set('text',text);
+  form.set('uuid',attempt.uuid);
+  if (selected) {
+    form.set('kind',selected.kind);
+    form.set('file',selected.file);
+  }
+  setComposerBusy(true);
+  sendStatus(`正在发送到 ${label(chat)}…`);
+  try {
+    const result = await request('/api/relay/send', {method:'POST',body:form,signal:AbortSignal.timeout(65000)});
+    if (result.ok !== true) throw new Error('飞书没有确认消息已发出');
+    draft.value = '';
+    removeFile();
+    attempt = null;
+    sendStatus(`已发送到 ${label(chat)}`,'ok');
+    refresh();
+  } catch(error) {
+    if (error.detail?.partial) {
+      sendStatus('文字已发送，附件未确认。请保持内容不变再点发送，已发送的文字不会重复。','error');
+    } else {
+      sendStatus(`未确认发送完成：${error.message}。保持内容不变重试会沿用同一次发送编号。`,'error');
+    }
+  } finally {
+    setComposerBusy(false);
+  }
+});
+
+setScope('all');
+render(false);
+refresh();
+const interval = 15000;
+setInterval(() => { if (!document.hidden) refresh(); },interval);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });

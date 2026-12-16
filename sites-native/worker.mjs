@@ -1,13 +1,18 @@
 import { feishuCredentials } from '../backend/feishu-auth.mjs';
 import { checkOperation, invocationParts, listOperations } from '../backend/invocation.mjs';
 import { ImageMessageError, imageMessages, messageResource, readChatGPTAttachment, readUpload,
-  sendOperation, uploadScope, userMessagePayload } from '../backend/image-messages.mjs';
+  sendOperation, uploadScope, userSendScopes, userMessagePayload } from '../backend/image-messages.mjs';
 import { initResult, rpcResult, tools } from '../backend/protocol.mjs';
 import { d1Grants, encryptedRecords } from './d1-auth.mjs';
 import { apiRequest, invoke, readText, RequestFailure } from './feishu-http.mjs';
+import { attachmentContent, attachmentRange, attachmentText, streamAttachment, streamAttachmentPart } from './attachment-content.mjs';
 import { largeFileFixture, verifyReads, verifyDocument } from './verify.mjs';
 import { classifyTool, failureOutcome, listActivity, recordActivity } from './activity.mjs';
 import { downloadUrl, fileDisposition, downloadTicketMs, downloadTicketPattern } from '../backend/drive-file.mjs';
+import { relayOwner, relayRoute } from './relay.mjs';
+import relayHtml from './relay.html';
+import relayCss from './relay.css';
+import relayJs from './relay.js.txt';
 import consoleHtml from './console.html';
 import consoleCss from './console.css';
 import consoleJs from './console.js.txt';
@@ -18,6 +23,7 @@ import dashboardJs from '../chatgpt-site/dashboard.js';
 const { policy, operations: catalog, batches } = __FEISHU_CATALOG__;
 const operations = new Map(catalog);
 const version = '2026-07-28';
+const messageDownload = 'im.messages.resources.download';
 const privateHeaders = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer' };
 const json = (value, status = 200) => Response.json(value, { status, headers: privateHeaders });
@@ -68,7 +74,7 @@ async function getOperation(args, writes, credentials) {
   return { operation, grant };
 }
 
-async function callTool(name, args, env, viewer, request) {
+async function callTool(name, args, env, viewer, request, rpcId = null) {
   if (name === 'feishu_list_operations') return listOperations(operations, args);
   const { credentials, cipher, ticketContext } = openSession(env, viewer);
   if (name === 'feishu_connection_status') return connection(credentials);
@@ -85,11 +91,38 @@ async function callTool(name, args, env, viewer, request) {
   if (args.body?.file_name !== undefined && (typeof args.body.file_name !== 'string' || args.body.file_name.length > 180)) {
     throw new RequestFailure('Invalid download filename');
   }
+  if ((args.body?.byte_offset !== undefined || args.body?.byte_length !== undefined) && args.body.delivery !== 'part') {
+    throw new RequestFailure('Byte offsets require delivery=part');
+  }
+  const preview = operation.name === messageDownload && args.body?.delivery === 'preview';
+  if (operation.name === messageDownload && args.body?.delivery !== 'link' && !preview) {
+    const { delivery = 'analyze' } = args.body ?? {};
+    if (delivery === 'part') {
+      const range = attachmentRange(args.body);
+      const response = await fetchDownload(operation, args, grant.token, request.signal, 300_000,
+        args.query.type === 'file' ? range : undefined);
+      return streamAttachmentPart(response, args, range, rpcId, privateHeaders);
+    }
+    if (delivery === 'ocr') {
+      if (args.query?.type !== 'image') throw new RequestFailure('Image recognition requires query.type=image');
+      const appGrant = args.identity === 'tenant' ? grant : await credentials.get('tenant');
+      const response = await fetchDownload(operation, args, grant.token, request.signal, 30_000);
+      return { ok: true, identity: args.identity === 'tenant' ? 'bot' : 'user', data: await attachmentText(response, appGrant) };
+    }
+    if (delivery !== 'attachment' && delivery !== 'analyze') {
+      throw new RequestFailure('Invalid attachment delivery');
+    }
+    const response = await fetchDownload(operation, args, grant.token, request.signal, 300_000);
+    if (delivery === 'attachment' || args.query?.type === 'image') {
+      return streamAttachment(response, args, rpcId, privateHeaders);
+    }
+    return { attachmentResult: await attachmentContent(response, args) };
+  }
   const ticket = await cipher.seal({ args, expires: Date.now() + downloadTicketMs }, ticketContext);
   if (!downloadTicketPattern.test(ticket)) throw new RequestFailure('Download link exceeds the permitted size');
   const url = new URL('/', request.url);
-  url.hash = new URLSearchParams({ download: ticket }).toString();
-  return { download_url: url.href, expires_in_seconds: downloadTicketMs / 1_000 };
+  url.hash = new URLSearchParams({ [preview ? 'preview' : 'download']: ticket }).toString();
+  return { [preview ? 'preview_url' : 'download_url']: url.href, expires_in_seconds: downloadTicketMs / 1_000 };
 }
 
 async function download(request, env, viewer) {
@@ -102,25 +135,23 @@ async function download(request, env, viewer) {
   const { args } = saved;
   const { operation, grant } = await getOperation(args, false, credentials);
   if (!operation.download) throw new RequestFailure('Download is not permitted', 403);
-  const { route } = invocationParts(operation, args);
-  const url = downloadUrl(route, args.query);
-  const options = apiRequest(operation, { ...args, query: {} }, grant.token,
-    AbortSignal.any([request.signal, AbortSignal.timeout(300_000)])).options;
+  const result = await fetchDownload(operation, args, grant.token, request.signal, 300_000);
   const markdown = operation.download === 'markdown';
-  if (markdown) {
-    options.body = JSON.stringify({ format: 'markdown', export_option: { export_block_id: false, export_style_attrs: false },
-      extra_param: JSON.stringify({ enable_user_cite_reference_map: true, return_html5_block_data: true }) });
-  }
-  const result = await fetch(url, options);
-  const disposition = result.headers.get('content-disposition');
   const headers = { ...privateHeaders, 'Content-Type': 'application/octet-stream',
-    'Content-Disposition': fileDisposition(disposition, args.body?.file_name || (markdown ? 'feishu-document.md' : undefined)) };
-  if (!result.ok || !result.body || (!markdown && !disposition && /^application\/json\b/i.test(result.headers.get('content-type') ?? ''))) {
-    let code;
-    if (/^application\/json\b/i.test(result.headers.get('content-type') ?? '')) {
-      try { code = JSON.parse(await readText(result, 16_384)).code; } catch { /* Keep the HTTP status. */ }
-    } else await result.body?.cancel().catch(() => {});
-    throw new RequestFailure('Feishu did not return a downloadable file', result.ok ? 502 : result.status, code);
+    'Content-Disposition': fileDisposition(result.headers.get('content-disposition'),
+      args.body?.file_name || (markdown ? 'feishu-document.md' : undefined)) };
+  if (operation.name === messageDownload && args.body?.delivery === 'preview') {
+    const mime = result.headers.get('content-type')?.split(';')[0].toLowerCase();
+    const fileName = decodeURIComponent(headers['Content-Disposition'].split("UTF-8''")[1]);
+    const type = ({ png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp',
+      gif: 'image/gif', pdf: 'application/pdf', txt: 'text/plain', md: 'text/plain', csv: 'text/plain' })[fileName.split('.').pop().toLowerCase()];
+    const safe = ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'application/pdf', 'text/plain'];
+    const previewMime = safe.includes(mime) ? mime : type;
+    if (typeof previewMime === 'string' && safe.includes(previewMime)) {
+      headers['Content-Type'] = previewMime;
+      headers['Content-Disposition'] = headers['Content-Disposition'].replace(/^attachment/, 'inline');
+      headers['Content-Security-Policy'] = "sandbox; default-src 'none'";
+    }
   }
   if (markdown) {
     const payload = JSON.parse(await readText(result, 24_000_000));
@@ -135,9 +166,40 @@ async function download(request, env, viewer) {
   return new Response(result.body, { headers });
 }
 
+async function fetchDownload(operation, args, token, signal, timeout, range) {
+  const { route } = invocationParts(operation, args);
+  const url = downloadUrl(route, args.query);
+  const options = apiRequest(operation, { ...args, query: {} }, token,
+    AbortSignal.any([signal, AbortSignal.timeout(timeout)])).options;
+  if (range) {
+    options.headers.Range = 'bytes=' + range.start + '-' + (range.end - 1);
+    options.headers['Accept-Encoding'] = 'identity';
+  }
+  const markdown = operation.download === 'markdown';
+  if (markdown) {
+    options.body = JSON.stringify({ format: 'markdown', export_option: { export_block_id: false, export_style_attrs: false },
+      extra_param: JSON.stringify({ enable_user_cite_reference_map: true, return_html5_block_data: true }) });
+  }
+  const result = await fetch(url, options);
+  const disposition = result.headers.get('content-disposition');
+  if (!result.ok || !result.body || (!markdown && !disposition && /^application\/json\b/i.test(result.headers.get('content-type') ?? ''))) {
+    let code;
+    if (/^application\/json\b/i.test(result.headers.get('content-type') ?? '')) {
+      try { code = JSON.parse(await readText(result, 16_384)).code; } catch { /* Keep the HTTP status. */ }
+    } else await result.body?.cancel().catch(() => {});
+    // Feishu may reject a range ending beyond EOF. Stream and trim the full response on that error.
+    if (range && (code === 234046 || result.status === 416)) {
+      return fetchDownload(operation, args, token, options.signal, timeout);
+    }
+    throw new RequestFailure('Feishu did not return a downloadable file', result.ok ? 502 : result.status, code);
+  }
+  return result;
+}
+
 function problem(error) {
   if (error instanceof RequestFailure) return { message: error.message, http_status: error.status,
-    ...(Number.isSafeInteger(error.providerCode) ? { provider_code: error.providerCode } : {}) };
+    ...(Number.isSafeInteger(error.providerCode) ? { provider_code: error.providerCode } : {}),
+    ...(error.providerFields?.length ? { provider_fields: error.providerFields } : {}) };
   const safe = /^(Operation unavailable|Not permitted|Invalid |Unexpected |Expected parameter|Feishu (rejected|granted|did not return|user authorization)|Live Feishu|Unable to verify|OAuth |Unsupported route|The Sites token key)/;
   return { message: safe.test(error.message) ? error.message : 'Feishu operation failed', http_status: 502 };
 }
@@ -150,9 +212,11 @@ async function tracked(ctx, env, viewer, { kind, identity }, run) {
     const id = crypto.randomUUID();
     details = error instanceof ImageMessageError ? error.details(id) : { ...problem(error), stage: 'server', request_id: id };
   }
-  const save = recordActivity(env.DB, viewer, kind, identity, failureOutcome(details), Date.now() - start, details);
+  const record = (outcome) => recordActivity(env.DB, viewer, kind, identity, failureOutcome(outcome), Date.now() - start, outcome);
+  const save = value?.transferDone ? value.transferDone.then((error) => record(error
+    ? { ...problem(error), stage: 'attachment_download', request_id: crypto.randomUUID() } : null)) : record(details);
   if (ctx?.waitUntil) ctx.waitUntil(save);
-  else await save;
+  else if (!value?.transferDone) await save;
   return { value, details };
 }
 
@@ -164,7 +228,7 @@ async function consoleStatus(env, viewer, request, testRead = false) {
   const protocol = (await probe.json()).result?.protocolVersion ?? null;
   const handshake = { outcome: probe.ok && protocol ? 'ok' : 'protocol_error', ms: Date.now() - start, protocol };
   const status = await connection(openSession(env, viewer).credentials);
-  const data = { ...status, connection: handshake, checkedAt: Date.now() };
+  const data = { ...status, connection: handshake, checkedAt: Date.now(), relayAvailable: relayOwner(env, viewer) };
   if (!testRead) return data;
 
   const tenant = { outcome: status.tenant.ready ? 'ok' : 'operation_failed', ms: Date.now() - start };
@@ -205,7 +269,11 @@ async function mcp(request, env, viewer, ctx) {
       if (typeof args !== 'object' || Array.isArray(args)) return fail(id, -32602, 'Invalid arguments');
       const name = rpc.params?.name;
       const { value, details } = await tracked(ctx, env, viewer, classifyTool(name, args),
-        () => callTool(name, args, env, viewer, request));
+        () => callTool(name, args, env, viewer, request, id));
+      if (value?.attachmentResponse) return value.attachmentResponse;
+      if (name === 'feishu_read' && args.operation === messageDownload && value?.attachmentResult) {
+        return json(rpcResult(id, value.attachmentResult));
+      }
       return json(rpcResult(id, {
         ...(details ? { isError: true, structuredContent: { error: details } } : {}),
         content: [{ type: 'text', text: JSON.stringify(details ?? value) }],
@@ -218,6 +286,8 @@ async function mcp(request, env, viewer, ctx) {
 const assets = new Map([
   ['/', [dashboardHtml, 'text/html']], ['/dashboard.css', [dashboardCss, 'text/css']],
   ['/dashboard.js', [dashboardJs, 'text/javascript']],
+  ['/relay', [relayHtml, 'text/html']], ['/relay.css', [relayCss, 'text/css']],
+  ['/relay.js', [relayJs, 'text/javascript']],
   ['/settings', [consoleHtml, 'text/html']], ['/console.css', [consoleCss, 'text/css']],
   ['/console.js', [consoleJs, 'text/javascript']],
 ]);
@@ -236,12 +306,40 @@ export default {
     if (pathname === '/backend-status' && request.method === 'GET') {
       return json({ ready: true, protocol: version });
     }
+    if (pathname.startsWith('/relay') && !relayOwner(env, viewer)) return json({ message: '中转站仅限站点所有者' }, 403);
     if (request.method === 'GET' && assets.has(pathname)) {
       const [body, type] = assets.get(pathname);
-      return new Response(body, { headers: { ...privateHeaders, 'Content-Type': type + '; charset=utf-8',
+      const page = pathname === '/' && relayOwner(env, viewer)
+        ? body.replace('id="relay-link" href="/relay" hidden', 'id="relay-link" href="/relay"')
+          .replace('href="/relay" hidden>打开中转站', 'href="/relay">打开中转站') : body;
+      return new Response(page, { headers: { ...privateHeaders, 'Content-Type': type + '; charset=utf-8',
         'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'" } });
     }
     try {
+      if (pathname.startsWith('/api/relay/')) {
+        if (!relayOwner(env, viewer)) throw new RequestFailure('中转站仅限站点所有者', 403);
+        const { credentials } = openSession(env, viewer);
+        return await relayRoute(request, env, viewer, {
+          json, privateHeaders, linkedUser: () => credentials.ownerOpenId(),
+          read: async (args) => {
+            const { operation, grant } = await getOperation(args, false, credentials);
+            return invoke(operation, args, grant.token);
+          },
+          download: async (args) => {
+            const { operation, grant } = await getOperation(args, false, credentials);
+            return fetchDownload(operation, args, grant.token, request.signal, 300_000);
+          },
+          upload: (kind, file) => upload(credentials, kind,
+            () => readUpload(file.stream(), file.size, kind, file.name, file.type), 90_000),
+          verifySend: async () => {
+            const grant = await credentials.get('user', [userSendScopes]);
+            checkOperation(operations, sendOperation, 'user', true, grant.scopes);
+            if (!userSendScopes.every(scope => grant.scopes.has(scope)))
+              throw new RequestFailure('缺少飞书用户发送权限', 403);
+          },
+          send: (args) => imageMessages(credentials).sendAsUser(userMessagePayload(args)),
+        });
+      }
       if (request.method === 'GET' && pathname === '/api/status') return json(await consoleStatus(env, viewer, request));
       if (request.method === 'GET' && pathname === '/api/activity') {
         const entries = await listActivity(env.DB, viewer, new URL(request.url).searchParams.get('result') === 'failed');

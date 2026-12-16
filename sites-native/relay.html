@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>飞书中转站</title>
+  <link rel="stylesheet" href="/relay.css">
+  <script type="module" src="/relay.js"></script>
+</head>
+<body>
+  <main class="shell">
+    <header class="mast">
+      <div class="mast-main">
+        <div class="brand" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="25" height="25" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="4"/><path d="M3 13h5l2 3h4l2-3h5M8 8h8"/></svg>
+        </div>
+        <div><h1>飞书中转站</h1><p>在两个会话之间查找消息、取原件和发送内容。</p></div>
+      </div>
+      <a class="muted-link" href="/">返回控制台</a>
+    </header>
+
+    <section class="workspace" aria-labelledby="feed-heading">
+      <div class="toolbar">
+        <div class="scope" role="group" aria-label="显示会话">
+          <button type="button" data-scope="all" aria-pressed="true">全部会话</button>
+          <button type="button" data-scope="hu" aria-pressed="false">助手会话</button>
+          <button type="button" data-scope="self" aria-pressed="false">自聊</button>
+        </div>
+        <div class="filters">
+          <label class="toggle"><input id="attachments-only" type="checkbox"><span>仅附件</span></label>
+          <button id="refresh" class="secondary" type="button" title="刷新最新消息">刷新</button>
+        </div>
+      </div>
+      <div class="feed-meta">
+        <div><h2 id="feed-heading">聊天记录</h2><p id="feed-summary"></p></div>
+        <p id="sync-label" class="sync" data-state="loading">正在同步</p>
+      </div>
+      <p id="feed-alert" class="notice error" hidden role="status"></p>
+      <div id="feed-scroll" class="feed-scroll" tabindex="0" aria-label="聊天记录列表">
+        <div id="empty" class="empty" hidden></div>
+        <ol id="messages" class="messages"></ol>
+        <div class="history"><button id="older" type="button" class="secondary" hidden>加载更早消息</button><p id="history-note" hidden>已显示全部历史</p></div>
+      </div>
+    </section>
+
+    <form id="composer" class="composer" aria-labelledby="send-heading">
+      <div class="composer-head">
+        <h2 id="send-heading">发送到飞书</h2>
+        <label class="recipient">发送到
+          <select id="target" required aria-label="发送目标">
+            <option value="">选择会话</option>
+            <option value="hu">助手会话</option>
+            <option value="self">自聊</option>
+          </select>
+        </label>
+      </div>
+      <label class="visually-hidden" for="draft">消息正文</label>
+      <textarea id="draft" rows="2" placeholder="输入文字，或拖入一个附件…" maxlength="20000"></textarea>
+      <input id="file-input" type="file" hidden>
+      <input id="image-input" type="file" accept="image/*" hidden>
+      <div id="file-chip" class="file-chip" hidden>
+        <span id="file-info"></span><button id="remove-file" class="quiet" type="button">移除</button>
+      </div>
+      <div class="composer-actions">
+        <div class="attach-actions">
+          <button id="pick-file" type="button" class="secondary">添加文件</button>
+          <button id="pick-image" type="button" class="secondary">添加图片</button>
+        </div>
+        <button id="send" type="submit" class="primary" disabled>发送</button>
+      </div>
+      <p id="send-status" class="send-status" role="status"></p>
+    </form>
+    <footer>仅在此页面打开时自动刷新 · 时间为北京时间</footer>
+  </main>
+  <div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>

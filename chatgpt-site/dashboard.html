@@ -12,7 +12,7 @@
   <header class="topbar">
     <div class="wrap topbar-inner">
       <div class="brand"><span class="brand-mark" aria-hidden="true"></span>飞书 MCP</div>
-      <nav aria-label="页面导航"><a href="#overview">概览</a><a href="#diagnostics">联通测试</a><a href="#images">发送附件</a><a href="#activity">调用日志</a><a id="settings-link" href="/settings" hidden>授权与验收</a></nav>
+      <nav aria-label="页面导航"><a href="#overview">概览</a><a id="relay-link" href="/relay" hidden>中转站</a><a href="#diagnostics">联通测试</a><a href="#images">发送附件</a><a href="#activity">调用日志</a><a id="settings-link" href="/settings" hidden>授权与验收</a></nav>
       <span class="private-label">私有站点</span>
     </div>
   </header>
@@ -24,6 +24,7 @@
           <p class="route">ChatGPT <span aria-hidden="true">/</span> 飞书</p>
         </div>
         <div class="hero-actions">
+          <a id="relay-hero" class="button primary" href="/relay" hidden>打开中转站</a>
           <button id="refresh-status" type="button" class="button hero-button">刷新状态</button>
           <p id="checked-at" role="status">正在检查连接</p>
         </div>

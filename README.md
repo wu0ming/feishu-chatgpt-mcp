@@ -2,7 +2,7 @@
 
 通过私有 ChatGPT 插件调用飞书，在手机或电脑上查询任务、日历和消息，直接读写白名单支持的飞书资源。
 
-**默认部署使用 [ChatGPT Sites 原生版](sites-native/README.md)。** 准备一个中国版飞书自建应用和能发布私有 MCP 的 ChatGPT Sites 账号。Sites Worker 直接调用飞书 HTTP API，D1 保存加密的 OAuth 授权和按账号隔离的调用记录。私有控制台提供联通测试、授权管理、日志和附件直发。
+**默认部署使用 [ChatGPT Sites 原生版](sites-native/README.md)。** 准备一个中国版飞书自建应用和能发布私有 MCP 的 ChatGPT Sites 账号。Sites Worker 直接调用飞书 HTTP API，D1 保存加密的 OAuth 授权和按账号隔离的调用记录。私有控制台提供联通测试、授权管理、日志和附件直发。另有[私有会话中转站](sites-native/README.md#私有会话中转站)，集中浏览预设飞书会话并下载、发送附件。
 
 ```mermaid
 flowchart LR

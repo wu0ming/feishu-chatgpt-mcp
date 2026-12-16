@@ -58,6 +58,28 @@ test('personal history, meeting notes and Minutes reads stay within the original
   assert.ok(![...operations.keys()].some((name) => name.startsWith('mail.') || name === 'vc.meetings.recording'));
 });
 
+test('task writes reuse the existing user grant and keep their fixed routes', () => {
+  const readable = new Set(['task:task:read']);
+  const writable = new Set(['task:task']);
+  const create = checkOperation(operations, 'task.tasks.create_v1', 'user', true, writable);
+  const complete = checkOperation(operations, 'task.tasks.complete', 'user', true, writable);
+  assert.equal(create.route, '/open-apis/task/v1/tasks');
+  const args = { body: { summary: 'fixture' } };
+  const invocation = compileInvocation(create, 'user', args);
+  const task = JSON.parse(invocation.at(-1));
+  assert.deepEqual(JSON.parse(invocation[invocation.indexOf('--params') + 1]), { user_id_type: 'open_id' });
+  assert.equal(task.summary, 'fixture');
+  assert.equal(task.origin.href.url, 'https://github.com/wu0ming/feishu-chatgpt-mcp');
+  assert.throws(() => compileInvocation(create, 'user', { body: { ...args.body, origin: {} } }), /Unexpected body parameter/);
+  assert.deepEqual(compileInvocation(complete, 'user', { path: { task_id: 'fixture' } }).slice(0, 3),
+    ['api', 'POST', '/open-apis/task/v1/tasks/fixture/complete']);
+  for (const name of [create.name, complete.name]) {
+    assert.throws(() => checkOperation(operations, name, 'user', true, readable));
+    assert.throws(() => checkOperation(operations, name, 'user', false, writable));
+    assert.throws(() => checkOperation(operations, name, 'tenant', true, writable));
+  }
+});
+
 test('online document reads and writes use fixed routes, scopes and selected ranges', () => {
   const grants = new Set(policy.scopes.user);
   const range = { spreadsheet_token: 'sheet_fixture', range: 'tab1!A1:B4' };

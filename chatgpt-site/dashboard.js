@@ -49,8 +49,10 @@ function showMetric(id, state, badge, value, detail) {
   card.querySelector('[data-field="detail"]').textContent = detail;
 }
 
-function showStatus({ runtime, connection, tenant, user, checkedAt: time }) {
+function showStatus({ runtime, connection, tenant, user, checkedAt: time, relayAvailable }) {
   element('settings-link').hidden = runtime !== 'chatgpt-sites-worker';
+  element('relay-link').hidden = !relayAvailable;
+  element('relay-hero').hidden = !relayAvailable;
   const connected = connection.outcome === 'ok';
   showMetric('cloud-card', connected ? 'ok' : 'bad', connected ? '已连通' : '异常',
     connected ? `${connection.ms} ms` : '—', connected ? `MCP ${connection.protocol}` : outcomes[connection.outcome]);
@@ -254,11 +256,14 @@ logFilter.addEventListener('change', loadLogs);
 refreshStatus();
 loadLogs();
 
-const driveTicket = new URLSearchParams(location.hash.slice(1)).get('download');
+const fragment = new URLSearchParams(location.hash.slice(1));
+const previewTicket = fragment.get('preview');
+const driveTicket = previewTicket || fragment.get('download');
 if (driveTicket && /^[A-Za-z0-9_-]{39,14000}$/.test(driveTicket)) {
   const panel = element('download');
   element('drive-download-ticket').value = driveTicket;
   panel.hidden = false;
   history.replaceState(null, '', location.pathname + location.search);
   panel.scrollIntoView({ block: 'center' });
+  if (previewTicket) element('drive-download-ticket').form.requestSubmit();
 }
