@@ -16,6 +16,7 @@ const chats = {
 const chatKeys = Object.keys(chats);
 let scope = 'all', loading = false, sending = false, selected = null, onlyFiles = false, query = '';
 let attempt = null, toastTimer, loadingHistory = false, firstPaint = true, pendingNew = 0;
+let preferredTarget = 'hu';
 const TZ = 'Asia/Shanghai';
 const timestamp = new Intl.DateTimeFormat('zh-CN', { timeZone: TZ, dateStyle: 'short', timeStyle: 'short' });
 const clock = new Intl.DateTimeFormat('zh-CN', { timeZone: TZ, hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -173,9 +174,11 @@ async function copy(text) {
 }
 function label(chat) { return chats[chat]?.label || '会话'; }
 function currentTarget() { return targetInputs.find(input => input.checked)?.value || ''; }
-function setTarget(value) {
+function setTarget(value, { remember = false } = {}) {
   for (const input of targetInputs) input.checked = input.value === value;
-  try { if (value) localStorage.setItem('relay.target', value); } catch { /* storage optional */ }
+  // Explicit recipient choices survive view switches during this page visit,
+  // but a fresh load always begins at the assistant conversation target.
+  if (remember && chats[value]) preferredTarget = value;
   if (composer.dataset.needTarget === 'true') sendStatus('');
   composer.dataset.needTarget = 'false';
   setSendButton();
@@ -583,7 +586,9 @@ function setScope(next) {
   const changed = next !== scope;
   scope = next;
   for (const button of scopeButtons) button.setAttribute('aria-pressed', String(button.dataset.scope === scope));
-  if (scope !== 'all' && ((!draft.value.trim() && !selected) || !currentTarget())) setTarget(scope);
+  if ((!draft.value.trim() && !selected) || !currentTarget()) {
+    setTarget(scope === 'all' ? preferredTarget : scope);
+  }
   refreshLabels();
   if (changed) { pendingNew = 0; render({ mode: 'bottom' }); }
 }
@@ -655,7 +660,7 @@ feed.addEventListener('scroll', () => {
   if (nearBottom()) { pendingNew = 0; updateSidebar(); }
   updateJump();
 }, { passive: true });
-targetInputs.forEach(input => input.addEventListener('change', () => { attempt = null; setTarget(input.value); }));
+targetInputs.forEach(input => input.addEventListener('change', () => { attempt = null; setTarget(input.value, { remember: true }); }));
 draft.addEventListener('input', () => { attempt = null; autosize(); setSendButton(); });
 draft.addEventListener('keydown', e => {
   if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229) return;
@@ -663,11 +668,22 @@ draft.addEventListener('keydown', e => {
   e.preventDefault();
   composer.requestSubmit();
 });
+function clipboardFiles(data) {
+  const listed = Array.from(data?.files ?? []).filter(Boolean);
+  if (listed.length) return listed;
+  // Some desktop clipboard providers expose attachments through the item
+  // list even when the FileList is empty. Keep the original File object.
+  return Array.from(data?.items ?? []).filter(item => item?.kind === 'file')
+    .map(item => item.getAsFile?.()).filter(Boolean);
+}
 draft.addEventListener('paste', e => {
-  const file = e.clipboardData?.files?.[0];
-  if (!file) return;
+  if (sending) return;
+  const files = clipboardFiles(e.clipboardData);
+  const file = files[0];
+  if (!file) return; // Preserve normal text/URL paste.
   e.preventDefault();
   chooseFile(file, file.type.startsWith('image/') ? 'image' : 'file');
+  if (files.length > 1 && selected?.file === file) sendStatus('每次发送一个附件，已添加第一个。');
 });
 for (const kind of ['file', 'image']) {
   const input = byId(`${kind}-input`);
@@ -758,9 +774,6 @@ document.addEventListener('keydown', e => {
 /* ---------- boot ---------- */
 if (!redirectLegacyAttachment()) {
   if (coarse) byId('key-hint').hidden = true;
-  let saved = '';
-  try { saved = localStorage.getItem('relay.target') || ''; } catch { /* storage optional */ }
-  if (chats[saved]) setTarget(saved);
   setScope('all');
   render({ mode: 'bottom' });
   for (const chat of chatKeys) loadCache(chat);

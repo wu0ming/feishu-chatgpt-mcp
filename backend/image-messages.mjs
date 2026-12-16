@@ -96,6 +96,13 @@ function identifyFile(bytes, name, mime) {
   const isPdf = decoder.decode(bytes.subarray(0, 5)) === '%PDF-';
   const isZip = bytes.length >= 4 && [0x04034b50, 0x06054b50].includes(new DataView(bytes.buffer, bytes.byteOffset).getUint32(0, true));
   const isHtml = /^\s*(?:<!doctype\s+html\b|<!--|<[a-z][\w-]*[\s>/])/i.test(decoder.decode(bytes.subarray(0, 4096))) && !bytes.includes(0);
+  // Feishu's filename is a display label, not a local path. Preserve valid Unicode,
+  // punctuation and spaces; refuse path components and unsafe multipart characters.
+  if (name != null && name !== '' && (typeof name !== 'string' || !name.trim()
+      || /[\\/\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/u.test(name)
+      || /^\.{1,2}$/.test(name.trim()))) {
+    throw new ImageMessageError(400, 'Choose a filename without paths or control characters');
+  }
   const extension = name?.match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase();
   const expected = extension === 'htm' ? 'html' : extension;
   let actual;
@@ -115,8 +122,7 @@ function identifyFile(bytes, name, mime) {
   if (mime && mime !== 'application/octet-stream' && Object.values(documentTypes).some((entry) => entry.mime === mime) && mime !== type.mime) {
     throw new ImageMessageError(415, 'The file media type does not match its contents');
   }
-  const filename = typeof name === 'string' && /^[\p{L}\p{M}\p{N} ._()\-]{1,110}$/u.test(name)
-    ? name : `attachment.${actual}`;
+  const filename = name || `attachment.${actual}`;
   return { bytes, filename, type: type.mime, fileType: type.type };
 }
 

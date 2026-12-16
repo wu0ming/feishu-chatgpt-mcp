@@ -351,3 +351,23 @@ test('real attachment bytes reach Feishu multipart and image messages use only t
     && error.upstream.upstream_http_status === 400 && error.upstream.provider_code === 234001
     && !/sensitive-fixture|private\.example|token=hidden/.test(error.upstream.provider_message));
 });
+
+test('file upload preserves safe Unicode filename in both Feishu multipart fields', async () => {
+  const original = '欧洲业务方案【修订版】（2026-12-16）｜#3 + draft，review | final.PPTX';
+  const bytes = Buffer.concat([Buffer.from('504b0304', 'hex'), Buffer.from('ppt/presentation.xml')]);
+  const read = (name) => readUpload([bytes], undefined, 'file', name);
+  const resource = await read(original);
+  assert.equal(resource.filename, original);
+  assert.equal(resource.fileType, 'ppt');
+  const api = imageMessages({ get: async () => ({ token: 'mock', scopes: new Set(['im:resource']) }) },
+    async (url, { body }) => {
+      assert.match(url, /\/files$/);
+      assert.equal(body.get('file_name'), original);
+      assert.equal(body.get('file').name, original);
+      return Response.json({code:0, data:{file_key:'file_v3_fixture'}});
+    });
+  assert.deepEqual(await api.upload(resource, 'file'), {file_key:'file_v3_fixture'});
+  for (const bad of ['../deck.pptx', 'a\\deck.pptx', 'abc\r\n.pptx', 'abc\u0000.pptx']) {
+    await assert.rejects(() => read(bad), /without paths or control characters/);
+  }
+});
