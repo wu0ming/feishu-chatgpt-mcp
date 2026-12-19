@@ -58,6 +58,22 @@ export function cacheableRelayRead(env, query) {
 }
 const readArgs = (operation, fields) => ({ identity: 'user', operation, ...fields });
 const validUuid = /^[A-Za-z0-9_-]{1,45}$/;
+const retryPurpose = 'attachment-retry';
+// relayWatch authenticates the Site viewer, linked user, purpose and expiry.
+// Also pin the resolved receiver in case a preset was reconfigured.
+async function retryKeys(watch, subject, ticket, { chatKey, receiver, uuid, kind }) {
+  if (!watch) return null;
+  let saved;
+  try { saved = await watch.open(retryPurpose, subject, ticket); }
+  catch (error) {
+    if (error instanceof RequestFailure && error.status === 400) return null;
+    throw error;
+  }
+  if (saved.chatKey !== chatKey || saved.receiver !== receiver || saved.uuid !== uuid || saved.kind !== kind)
+    throw new RequestFailure('补发凭证与原消息不匹配', 409);
+  return saved.keys;
+}
+
 const publicChat = ({key,label,canSend,removable,type}) => ({key,label,canSend,removable,type});
 const builtInChats = (env) => ['hu','self'].map(key => ({
   id: destination(env,key), key, label: chatName(env,key), type:'p2p', removable:false, canSend:true,
@@ -213,29 +229,47 @@ export async function relayRoute(request, env, viewer, { read, download, upload,
       if (error instanceof RequestFailure) throw error;
       throw new RequestFailure('发送内容无效');
     }
+    const chatKey = form.get('chat');
     const sendTarget = async () => {
-      const target = await resolve(form.get('chat'));
+      const target = await resolve(chatKey);
       if (!target.canSend) throw new RequestFailure('此会话只监听，未启用发送',403);
       return target.id;
     };
     const receiver = await sendTarget();
     const uuid = form.get('uuid'), msg = form.get('text'), file = form.get('file'), kind = form.get('kind') || 'file';
+    const ticket = form.get('retryTicket');
     if (typeof uuid !== 'string' || !validUuid.test(uuid) || (msg !== null && typeof msg !== 'string') ||
         (msg?.length ?? 0) > 24_000 || (file !== null && typeof file === 'string') ||
-        !['file','image'].includes(kind) || (!msg?.trim() && !file?.size)) throw new RequestFailure('发送内容无效');
+        !['file','image'].includes(kind)) throw new RequestFailure('发送内容无效');
+    if (ticket !== null) {
+      if (typeof ticket !== 'string' || !ticket || file !== null || msg !== null)
+        throw new RequestFailure('补发附件时不能同时提交文字或文件');
+    } else if (!msg?.trim() && !file?.size) throw new RequestFailure('发送内容无效');
     if (file && !file.size) throw new RequestFailure('文件不能为空');
     await verifySend();
     const messages = [];
     const args = (msg_type, body, suffix) => ({ query: { receive_id_type: 'chat_id' },
       body: { receive_id: receiver, msg_type, uuid: uuid + suffix, ...body } });
-    // Upload before sending either message. Reuse the same two UUIDs on retry.
-    const keys = file ? await upload(kind, file) : null;
+    const binding = { chatKey, receiver, uuid, kind };
+    let keys;
+    if (ticket !== null) {
+      keys = await retryKeys(watch, subject, ticket, binding);
+      if (!keys) return json({ ok: false, retryUnavailable: true, message: '补发凭证无效或已过期' }, 409);
+    } else if (file) {
+      // Upload before delivering text so upload failures leave the draft intact.
+      keys = await upload(kind, file);
+    }
     if (msg?.trim()) { await sendTarget(); messages.push(await send(args('text', { text: msg }, '-t'))); }
     if (keys) {
       try { await sendTarget(); messages.push(await send(args(kind, keys, '-f'))); }
       catch (error) {
-        if (messages.length) return json({ ok: false, partial: true, messages, message: '文字已发送；附件未确认。可重试，文字不会重复发送。' }, 502);
-        throw error;
+        if (!messages.length) throw error;
+        // Preserve the confirmed text receipt even if ticket creation fails.
+        let retryTicket;
+        try { retryTicket = await watch?.token(retryPurpose, subject, { ...binding, keys }); }
+        catch { /* The browser can still resend only the local file. */ }
+        return json({ ok: false, partial: true, messages, retryTicket,
+          message: '文字已发送，附件未确认。请核对会话后按需补发附件。' }, 502);
       }
     }
     return json({ ok: true, messages });

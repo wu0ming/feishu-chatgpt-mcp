@@ -61,4 +61,21 @@ node --test sites-native/worker.test.mjs
 | `FEISHU_RELAY_SELF_CHAT_ID` | 自聊会话 chat_id |
 | `FEISHU_RELAY_HU_LABEL`、`FEISHU_RELAY_SELF_LABEL` | 两路会话的显示名称（可选） |
 
-中转站仅允许私有 Site 已登录用户，并验证当前用户授权的飞书身份与配置的绑定账号一致；仅可访问固定两路会话。下载前校验消息归属与附件键，写入前确认同源请求及目标会话，沿用现有 OAuth 凭据，不将访问令牌暴露到客户端。
+中转站仅允许私有 Site 已登录用户，并验证当前用户授权的飞书身份与配置的绑定账号一致。除两路预设会话外，用户可添加监听会话，默认只读，需单独开启发送。下载前校验消息归属与附件键，写入前确认同源请求及目标会话，沿用现有 OAuth 凭据，不将访问令牌暴露到客户端。
+
+### 文字已发送，附件未确认
+
+1. `relay.js.txt` 向 `POST /api/relay/send` 提交正文和附件。`relay.mjs` 先上传，再分别发送文字与附件，发送编号分别以 `-t` 和 `-f` 结尾。
+2. 只有收到匹配的文字回执和部分成功响应，页面才移除已发正文并刷新会话。请先核对原会话，确实缺少附件再点「补发附件」。没有文字回执时，页面保留整份草稿。
+3. 补发沿用附件编号。`relay-watch.mjs` 的加密凭证在 10 分钟内可复用上传结果，服务端重新检查身份、原收件会话和发送权限。凭证过期后须再次点击才会重新上传原附件。取消补发或刷新页面会丢弃本页的待补发状态，不会撤回消息。
+
+完成本地构建后运行以下回归检查。浏览器用例通过本机服务器加载构建后的页面与发送接口，使用合成数据模拟飞书。已有 Chromium 时可设置 `CHROMIUM_PATH` 并跳过浏览器安装。
+
+```sh
+node --test sites-native/relay.test.mjs
+npm install --prefix sites-native --no-save --package-lock=false playwright@1.62.1
+node sites-native/node_modules/playwright/cli.js install chromium
+node --test sites-native/relay-send.browser.mjs
+```
+
+回滚时整体还原本次提交并重新构建 Worker，页面与发送接口一起回退。无需变更数据库或授权配置。
