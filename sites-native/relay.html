@@ -153,13 +153,15 @@
           </div>
           <label class="visually-hidden" for="draft">消息正文</label>
           <textarea id="draft" rows="1" placeholder="输入消息，可粘贴或拖入附件" maxlength="20000" enterkeyhint="send"></textarea>
+          <p id="retry-summary"></p>
+          <button id="cancel-retry" type="button">取消补发</button>
           <button id="send" type="submit" class="send-btn" disabled aria-label="发送">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h13M13 6l6 6-6 6"/></svg>
             <span id="send-text">发送</span>
           </button>
         </div>
         <div class="composer-foot">
-          <p id="send-status" class="send-status" role="status"></p>
+          <p id="send-status" class="send-status" role="status" tabindex="-1"></p>
           <p class="hint" id="key-hint">Enter 发送 · Shift + Enter 换行</p>
         </div>
         <input id="file-input" type="file" hidden>

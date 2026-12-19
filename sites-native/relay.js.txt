@@ -643,9 +643,12 @@ onlyBtn.addEventListener('click', () => {
 function setSendButton() {
   const send = byId('send');
   const t = currentTarget();
+  const retry = Boolean(attempt?.partial);
+  composer.dataset.retry = String(retry);
+  byId('retry-summary').textContent = retry ? `文字已发至「${label(attempt.chat)}」` : '';
   send.disabled = sending || (!draft.value.trim() && !selected);
   send.dataset.busy = String(sending);
-  byId('send-text').textContent = sending ? '发送中…' : t ? `发送到 ${label(t)}` : '发送';
+  byId('send-text').textContent = sending ? '发送中…' : retry ? '补发附件' : t ? `发送到 ${label(t)}` : '发送';
   send.setAttribute('aria-label', byId('send-text').textContent);
 }
 function sendStatus(text, state = '') {
@@ -653,7 +656,7 @@ function sendStatus(text, state = '') {
   byId('send-status').dataset.state = state;
 }
 function chooseFile(file, kind) {
-  if (!file || sending) return;
+  if (!file || sending || attempt?.partial) return;
   if (!file.size) return sendStatus('不能发送空文件。', 'error');
   const max = kind === 'image' ? 10 : 30;
   if (file.size > max * 1024 * 1024) return sendStatus(`${kind === 'image' ? '图片' : '文件'}不能超过 ${max} MB。`, 'error');
@@ -677,7 +680,7 @@ function removeFile() {
 function setComposerBusy(busy) {
   sending = busy;
   composer.dataset.busy = String(busy);
-  for (const el of [draft, byId('pick-file'), byId('pick-image'), byId('remove-file'), ...targetInputs()]) el.disabled = busy;
+  for (const el of [draft, byId('pick-file'), byId('pick-image'), byId('remove-file'), byId('cancel-retry'), ...targetInputs()]) el.disabled = busy;
   setSendButton();
 }
 function autosize() {
@@ -732,12 +735,17 @@ for (const kind of ['file', 'image']) {
   input.addEventListener('change', () => { chooseFile(input.files?.[0], kind); input.value = ''; });
 }
 byId('remove-file').addEventListener('click', () => { removeFile(); draft.focus(); });
+byId('cancel-retry').addEventListener('click', () => {
+  removeFile();
+  sendStatus('');
+  draft.focus();
+});
 
 const overlay = byId('drop-overlay');
 let dragDepth = 0;
 const hasFiles = e => Array.from(e.dataTransfer?.types || []).includes('Files');
 main.addEventListener('dragenter', e => {
-  if (!hasFiles(e) || sending) return;
+  if (!hasFiles(e) || sending || attempt?.partial) return;
   e.preventDefault();
   dragDepth++;
   overlay.hidden = false;
@@ -755,6 +763,40 @@ main.addEventListener('drop', e => {
   if (files.length > 1 && selected?.file === file) sendStatus('每次发送一个附件，已添加第一个。');
 });
 
+function sendForm({ chat, text, uuid, selected, retryTicket }) {
+  const form = new FormData();
+  form.set('chat', chat);
+  form.set('uuid', uuid);
+  if (text.trim()) form.set('text', text);
+  if (selected) {
+    form.set('kind', selected.kind);
+    if (retryTicket) form.set('retryTicket', retryTicket);
+    else form.set('file', selected.file);
+  }
+  return form;
+}
+
+function handleSendFailure(error, submitted) {
+  const detail = error.detail;
+  const receipt = detail?.messages?.[0];
+  if (detail?.partial === true && submitted.selected && submitted.text.trim() &&
+      receipt?.message_id && receipt.uuid === submitted.uuid + '-t') {
+    // A confirmed text is no longer a draft, even if no retry ticket is available.
+    draft.value = '';
+    autosize();
+    if (submitted === attempt) {
+      attempt = { ...submitted, text: '', partial: true, retryTicket: detail.retryTicket };
+      sendStatus('附件未确认。请先核对会话，缺少附件时再补发。', 'error');
+    }
+    requestRefresh();
+  } else if (submitted.retryTicket && detail?.retryUnavailable === true) {
+    submitted.retryTicket = null;
+    sendStatus('补发凭证已失效。请核对会话，再点补发将重新上传原附件。', 'error');
+  } else {
+    sendStatus(`未确认发送成功：${error.message}。请先核对会话再重试。`, 'error');
+  }
+}
+
 composer.addEventListener('submit', async e => {
   e.preventDefault();
   const chat = currentTarget();
@@ -766,38 +808,27 @@ composer.addEventListener('submit', async e => {
     targetInputs()[0]?.focus();
     return;
   }
-  if (!attempt || attempt.chat !== chat || attempt.text !== text || attempt.selected !== selected) attempt = { chat, text, selected, uuid: crypto.randomUUID() };
-  const form = new FormData();
-  form.set('chat', chat);
-  form.set('text', text);
-  form.set('uuid', attempt.uuid);
-  if (selected) {
-    form.set('kind', selected.kind);
-    form.set('file', selected.file);
-  }
+  if (!attempt || attempt.chat !== chat || attempt.text !== text || attempt.selected !== selected)
+    attempt = { chat, text, selected, uuid: crypto.randomUUID() };
+  const submitted = attempt;
   setComposerBusy(true);
   sendStatus(`正在发送到 ${label(chat)}…`);
   try {
-    const result = await request('/api/relay/send', { method: 'POST', body: form, signal: AbortSignal.timeout(65000) });
+    const result = await request('/api/relay/send', { method: 'POST', body: sendForm(submitted), signal: AbortSignal.timeout(65000) });
     if (result.ok !== true) throw new Error('飞书没有确认消息已发出');
     draft.value = '';
-    autosize();
     removeFile();
-    attempt = null;
+    autosize();
     sendStatus(`已发送到 ${label(chat)}`, 'ok');
     notify(`已发送到 ${label(chat)}`);
     setTimeout(() => { if (byId('send-status').dataset.state === 'ok') sendStatus(''); }, 4000);
-    await refresh();
+    requestRefresh();
     render({ mode: 'bottom' });
   } catch (error) {
-    if (error.detail?.partial) {
-      sendStatus('文字已发出，附件未确认。内容不变再点发送即可，文字不会重复。', 'error');
-    } else {
-      sendStatus(`未确认发送成功：${error.message}。内容不变重试不会重复发送。`, 'error');
-    }
+    handleSendFailure(error, submitted);
   } finally {
     setComposerBusy(false);
-    draft.focus();
+    (attempt?.partial ? byId('send-status') : draft).focus();
   }
 });
 
