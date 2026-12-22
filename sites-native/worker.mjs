@@ -7,6 +7,7 @@ import { d1Grants, encryptedRecords } from './d1-auth.mjs';
 import { apiRequest, invoke, readText, RequestFailure } from './feishu-http.mjs';
 import { attachmentContent, attachmentRange, attachmentText, streamAttachment, streamAttachmentPart } from './attachment-content.mjs';
 import { largeFileFixture, verifyReads, verifyDocument } from './verify.mjs';
+import { docImageName, docImageOperation, docImageScopes, insertDocImage } from './doc-image.mjs';
 import { classifyTool, failureOutcome, listActivity, recordActivity } from './activity.mjs';
 import { downloadUrl, fileDisposition, downloadTicketMs, downloadTicketPattern } from '../backend/drive-file.mjs';
 import { relayConfigured, relayRoute, relaySnapshot, cacheableRelayRead } from './relay.mjs';
@@ -25,6 +26,7 @@ import dashboardJs from '../chatgpt-site/dashboard.js';
 
 const { policy, operations: catalog, batches } = __FEISHU_CATALOG__;
 const operations = new Map(catalog);
+operations.set(docImageName, docImageOperation);
 const version = '2026-07-28';
 const messageDownload = 'im.messages.resources.download';
 const privateHeaders = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
@@ -105,6 +107,26 @@ async function callTool(name, args, env, viewer, request, rpcId = null) {
   const kind = uploadKinds.get(name);
   if (kind) return upload(credentials, kind, () => readChatGPTAttachment(args.file, kind));
   if (!['feishu_read', 'feishu_write'].includes(name)) throw new RequestFailure('Unknown tool');
+  if (name === 'feishu_write' && args.operation === docImageName) {
+    invocationParts(docImageOperation, args);
+    return insertDocImage(args, {
+      mediaGrant: async () => {
+        const grant = await credentials.get('user', docImageScopes);
+        checkOperation(operations, docImageName, 'user', true, grant.scopes);
+        return grant.token;
+      },
+      call: async (operation, input, writes) => {
+        const signed = { ...input, operation, identity: 'user' };
+        const checked = await getOperation(signed, writes, credentials);
+        return invoke(checked.operation, signed, checked.grant.token);
+      },
+      download: async (message_id, file_key) => {
+        const source = { operation: messageDownload, identity: 'user', path: { message_id, file_key }, query: { type: 'image' } };
+        const checked = await getOperation(source, false, credentials);
+        return fetchDownload(checked.operation, source, checked.grant.token, request.signal, 20_000);
+      },
+    });
+  }
   const { operation, grant } = await getOperation(args, name === 'feishu_write', credentials);
   if (operation.name === sendOperation) {
     const messages = imageMessages(credentials);

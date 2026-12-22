@@ -62,3 +62,14 @@ node --test sites-native/worker.test.mjs
 | `FEISHU_RELAY_HU_LABEL`、`FEISHU_RELAY_SELF_LABEL` | 两路会话的显示名称（可选） |
 
 中转站仅允许私有 Site 已登录用户，并验证当前用户授权的飞书身份与配置的绑定账号一致；仅可访问固定两路会话。下载前校验消息归属与附件键，写入前确认同源请求及目标会话，沿用现有 OAuth 凭据，不将访问令牌暴露到客户端。
+
+### Insert a real Docs image from Feishu chat
+The private MCP operation `docx.images.insert_from_message` runs under existing
+Feishu user OAuth. Pass the original message ID and image key, destination
+document ID, current revision, 0-based top-level insertion index, and a stable
+UUID in `client_token`. Only genuine PNG/JPEG up to 8 MiB are accepted. It
+downloads the original referred to by the readable message, creates an empty
+Docs image block, uploads a Docs-specific media token, binds that token, and
+reads the block back. Never substitute a chat image key for the Docs media token.
+If a partial result includes a block ID, read that block before retrying or
+removing it. No public image URL or extra credential sharing is needed.
