@@ -13,8 +13,12 @@ async function checkStatus() {
     const { tenant, user } = await api('/api/status');
     show('tenant', tenant.ready ? `已连接 · ${tenant.scopes} 项权限` : tenant.reason ?? '未连接');
     show('user', user.ready ? `已授权 · ${user.scopes} / ${user.expected} 项权限` : user.reason ?? '等待授权');
-    show('batch-status', (user.batches ?? []).map(({ batch, status, missing }) =>
-      `第 ${batch} 批：${status === 'authorized' ? (missing ? `缺 ${missing} 项` : '已保存') : '未保存'}`).join('，'));
+    for (const batch of [1, 2]) {
+      const state = (user.batches ?? []).find((entry) => entry.batch === batch);
+      show('auth-state-' + batch, state?.status === 'authorized'
+        ? (state.missing ? `缺 ${state.missing} 项权限` : '已授权') : '未授权');
+    }
+    show('batch-status', '各批次状态见下方。');
   } catch (error) {
     show('tenant', error.message);
     show('user', '等待检查');
@@ -22,28 +26,125 @@ async function checkStatus() {
 }
 
 byId('refresh-status').onclick = checkStatus;
-const steps = { start: 'start', complete: 'complete', 'refresh-token': 'refresh' };
-const outcomes = { authorized: '授权完成', pending: '等待飞书确认，请稍后再试', expired: '授权链接已过期',
+const outcomes = { authorized: '授权完成', pending: '等待飞书确认，请稍后再试', expired: '授权链接已过期，请重新生成',
   failed: '飞书拒绝授权', 'different-account': '两批授权需要使用同一飞书账号', refreshed: '令牌续期成功' };
-for (const [id, action] of Object.entries(steps)) {
-  byId(id).onclick = async () => {
-    const batch = byId('batch').value;
-    byId(id).disabled = true;
-    show('auth-result', '正在处理…');
+let busy = false;
+const actionButtons = [1, 2].flatMap((batch) => ['start', 'complete', 'refresh-token'].map((key) => byId(key + '-' + batch)));
+
+function clipboardWrite(linkPromise) {
+  // Register the write during the click so browsers that require user activation can wait for the API response.
+  if (!navigator.clipboard) return Promise.resolve(false);
+  if (typeof ClipboardItem === 'function' && navigator.clipboard.write) {
     try {
-      const data = await api(`/api/oauth/${action}/${batch}`, { method: 'POST' });
-      if (action === 'start') {
-        const link = byId('authorize');
-        link.href = data.verificationUrl;
-        link.hidden = false;
-        show('auth-result', `第 ${batch} 批授权页已生成，有效期 ${data.expiresIn} 秒。`);
-      } else {
-        show('auth-result', outcomes[data.state] ?? '请求完成');
-        if (data.state === 'authorized') byId('authorize').hidden = true;
-        await checkStatus();
+      const data = linkPromise.then((url) => new Blob([url], { type: 'text/plain' }));
+      data.catch(() => {});
+      return navigator.clipboard.write([new ClipboardItem({ 'text/plain': data })]).then(() => true, () => false);
+    } catch {}
+  }
+  return linkPromise.then((url) => navigator.clipboard.writeText(url)).then(() => true, () => false);
+}
+
+for (const batch of [1, 2]) {
+  const el = (key) => byId(key + '-' + batch);
+  const report = (message) => show('auth-result-' + batch, message);
+  let expiresAt = 0;
+  let expiryTimer;
+  function clearLink() {
+    clearTimeout(expiryTimer);
+    expiresAt = 0;
+    el('auth-url').value = '';
+    el('authorize').removeAttribute('href');
+    el('auth-linkbox').hidden = true;
+    el('qr-box').hidden = true;
+    el('qr-box').replaceChildren();
+    el('qr').setAttribute('aria-expanded', 'false');
+    el('qr').textContent = '显示二维码';
+  }
+  function active() {
+    if (expiresAt > Date.now() && el('auth-url').value) return true;
+    clearLink();
+    report(outcomes.expired);
+    return false;
+  }
+
+  for (const [id, action] of Object.entries({ start: 'start', complete: 'complete', 'refresh-token': 'refresh' })) {
+    el(id).onclick = async () => {
+      if (busy) return;
+      busy = true;
+      actionButtons.forEach((button) => { button.disabled = true; });
+      report('正在处理…');
+      try {
+        const request = api(`/api/oauth/${action}/${batch}`, { method: 'POST' });
+        if (action === 'start') {
+          const link = request.then((data) => {
+            const url = new URL(data.verificationUrl);
+            if (url.protocol !== 'https:') throw new Error('飞书未返回有效的 HTTPS 授权链接。');
+            return url.href;
+          });
+          const copied = clipboardWrite(link);
+          const [data, url] = await Promise.all([request, link]);
+          clearLink();
+          if (!(Number(data.expiresIn) > 0)) throw new Error(outcomes.expired);
+          el('auth-url').value = url;
+          el('authorize').href = url;
+          el('auth-linkbox').hidden = false;
+          expiresAt = Date.now() + Number(data.expiresIn) * 1000;
+          expiryTimer = setTimeout(() => { clearLink(); report(outcomes.expired); }, Number(data.expiresIn) * 1000);
+          report(`链接已生成，${data.expiresIn} 秒内有效。正在复制…`);
+          void copied.then((ok) => {
+            if (expiresAt > Date.now() && el('auth-url').value === url) {
+              report(`链接已生成，${data.expiresIn} 秒内有效。${ok ? '已复制。' : '未自动复制，可点「复制链接」。'}`);
+            }
+          });
+        } else {
+          const data = await request;
+          if (data.state === 'authorized' || data.state === 'expired') clearLink();
+          report(outcomes[data.state] ?? '请求完成');
+          await checkStatus();
+        }
+      } catch (error) { report(error.message); }
+      finally {
+        busy = false;
+        actionButtons.forEach((button) => { button.disabled = false; });
       }
-    } catch (error) { show('auth-result', error.message); }
-    finally { byId(id).disabled = false; }
+    };
+  }
+
+  el('copy').onclick = async () => {
+    if (!active()) return;
+    try {
+      await navigator.clipboard.writeText(el('auth-url').value);
+      report('已复制授权链接。');
+    } catch {
+      if (!active()) return;
+      el('auth-url').focus();
+      el('auth-url').select();
+      report('浏览器未允许复制，已选中链接，请手动复制。');
+    }
+  };
+
+  el('qr').onclick = () => {
+    if (!active()) return;
+    const box = el('qr-box');
+    if (!box.hidden) {
+      box.hidden = true;
+      el('qr').setAttribute('aria-expanded', 'false');
+      el('qr').textContent = '显示二维码';
+      return;
+    }
+    try {
+      const code = globalThis.qrcode(0, 'M');
+      code.addData(el('auth-url').value);
+      code.make();
+      // The vendored library serializes only the encoded matrix and fixed dimensions, not the URL.
+      box.innerHTML = code.createSvgTag({ cellSize: 4, margin: 16, scalable: true });
+      const svg = box.querySelector('svg');
+      svg.setAttribute('role', 'img');
+      svg.setAttribute('aria-label', `第 ${batch} 批飞书授权二维码`);
+      box.hidden = false;
+      el('qr').setAttribute('aria-expanded', 'true');
+      el('qr').textContent = '收起二维码';
+    } catch { report('二维码未生成，仍可打开或复制授权链接。'); }
   };
 }
 

@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>飞书 MCP · Sites 原生验证</title>
   <link rel="stylesheet" href="/console.css">
+  <script src="/qrcode.js" defer></script>
   <script type="module" src="/console.js"></script>
 </head>
 <body>
@@ -27,15 +28,47 @@
 
     <section>
       <h2>飞书授权</h2>
-      <p>用同一个飞书账号授权。若飞书已发回全部权限，可直接运行验收。某批权限有缺口时，再补该批。</p>
-      <div class="actions">
-        <label>权限批次 <select id="batch"><option value="1">第 1 批</option><option value="2">第 2 批</option></select></label>
-        <button id="start" type="button">生成授权页</button>
-        <button id="complete" type="button">完成验证</button>
-        <button id="refresh-token" type="button">测试续期</button>
+      <p>两批请使用同一个飞书账号。只需处理需要续期或补权限的批次，完成飞书确认后回到这里点「完成验证」。</p>
+      <div class="auth-grid">
+        <article class="auth-batch" id="auth-batch-1" aria-labelledby="auth-heading-1">
+          <div class="auth-header"><h3 id="auth-heading-1">第 1 批</h3><span id="auth-state-1">正在检查</span></div>
+          <div class="auth-actions">
+            <button id="start-1" type="button">生成授权链接</button>
+            <button id="complete-1" class="quiet" type="button">完成验证</button>
+            <button id="refresh-token-1" class="quiet" type="button">测试续期</button>
+          </div>
+          <div id="auth-linkbox-1" class="auth-linkbox" hidden>
+            <label for="auth-url-1">临时授权链接</label>
+            <input id="auth-url-1" type="url" readonly autocomplete="off" spellcheck="false">
+            <div class="auth-actions">
+              <a id="authorize-1" target="_blank" rel="noopener noreferrer">打开授权页</a>
+              <button id="copy-1" class="quiet" type="button">复制链接</button>
+              <button id="qr-1" class="quiet" type="button" aria-controls="qr-box-1" aria-expanded="false">显示二维码</button>
+            </div>
+            <div id="qr-box-1" class="auth-qr" hidden></div>
+          </div>
+          <p id="auth-result-1" role="status"></p>
+        </article>
+        <article class="auth-batch" id="auth-batch-2" aria-labelledby="auth-heading-2">
+          <div class="auth-header"><h3 id="auth-heading-2">第 2 批</h3><span id="auth-state-2">正在检查</span></div>
+          <div class="auth-actions">
+            <button id="start-2" type="button">生成授权链接</button>
+            <button id="complete-2" class="quiet" type="button">完成验证</button>
+            <button id="refresh-token-2" class="quiet" type="button">测试续期</button>
+          </div>
+          <div id="auth-linkbox-2" class="auth-linkbox" hidden>
+            <label for="auth-url-2">临时授权链接</label>
+            <input id="auth-url-2" type="url" readonly autocomplete="off" spellcheck="false">
+            <div class="auth-actions">
+              <a id="authorize-2" target="_blank" rel="noopener noreferrer">打开授权页</a>
+              <button id="copy-2" class="quiet" type="button">复制链接</button>
+              <button id="qr-2" class="quiet" type="button" aria-controls="qr-box-2" aria-expanded="false">显示二维码</button>
+            </div>
+            <div id="qr-box-2" class="auth-qr" hidden></div>
+          </div>
+          <p id="auth-result-2" role="status"></p>
+        </article>
       </div>
-      <a id="authorize" hidden target="_blank" rel="noopener noreferrer">打开飞书授权页</a>
-      <p id="auth-result" role="status"></p>
     </section>
 
     <section>

@@ -18,6 +18,7 @@ import relayJs from './relay.js.txt';
 import consoleHtml from './console.html';
 import consoleCss from './console.css';
 import consoleJs from './console.js.txt';
+import qrcodeJs from './vendor/qrcode-1.4.4.js';
 import dashboardHtml from '../chatgpt-site/dashboard.html';
 import dashboardCss from '../chatgpt-site/dashboard.css';
 import dashboardJs from '../chatgpt-site/dashboard.js';
@@ -328,6 +329,7 @@ const assets = new Map([
   ['/relay.js', [relayJs, 'text/javascript']],
   ['/settings', [consoleHtml, 'text/html']], ['/console.css', [consoleCss, 'text/css']],
   ['/console.js', [consoleJs, 'text/javascript']],
+  ['/qrcode.js', [qrcodeJs, 'text/javascript']],
 ]);
 
 export default {
